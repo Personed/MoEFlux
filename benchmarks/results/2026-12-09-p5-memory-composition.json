@@ -1,0 +1,14 @@
+{
+  "experiment": "memory composition of capped 120B decode \u2014 target cache sizing guidance",
+  "date": "2026-12-09",
+  "status": "validated full-model (VM)",
+  "measurements": {
+    "cache_mib": 7168,
+    "vmrss_gb_at_30s": 10.6,
+    "rssanon_gb_at_30s": 8.78,
+    "note": "sampled during active decode; cache still warming, so treat as lower bound of steady state"
+  },
+  "composition_estimate": "7.0 GiB expert cache budget + ~1.5-2 GB dense weights (embedding, output head, attention) loaded resident + KV/logits/scratch + prefetch staging",
+  "target_guidance": "cgroup 13.5 GB cap: CACHE_MIB 7168 leaves ~2.5-3 GB headroom (safe, current target-validation.sh default); 8192 leaves ~1.5-2 GB (tighter, eviction-rate tradeoff measured in capacity-overlap evidence). Do not exceed 8192 without VRAM-offload measurements on target.",
+  "memory_honesty": "RssFile small \u2014 O_DIRECT structural exclusion of expert streaming from page cache confirmed in practice"
+}
