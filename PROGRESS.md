@@ -151,3 +151,9 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - MXFP4 kernel measured near roofline: 5.23 GB/s/core production granularity — exact-mode compute ceiling ~10-13 tok/s ideal on 6-core target, co-limited with RAM bandwidth. Revised exact estimate 5-10 tok/s realistic.
 - Windows cross-compile fixed and locked in CI (cargo check x86_64-pc-windows-msvc). docs/THIRD_PARTY_LICENSES.md (P8.6), docs/INSTALL.md (P8.3), docs/QUALIFYING_STATUS.md completion-contract assessment.
 - Pinning coverage analysis refined: reduced-topk concentrates uses — 465 hottest slots cover 51.5/60.8/70.8% of uses at top-4/2/1.
+
+## 2026-12-09 (20) — prefill-at-scale validated; controls close quality question
+
+Batched prefill executes correctly at 2074–2341 tokens (beyond the 1024-token protocol requirement) on the full 120B, bounded memory, steady-state decode. Degenerate repetition loops observed on synthetic repetitive prompts were proven to be **natural greedy-decoding behavior**: llama.cpp on the identical prompt degenerates identically; moeflux on 2115 tokens of natural shuffled prose produces fluent semantically-aware output. No long-context defect exists. Evidence: `benchmarks/results/2026-12-09-p2-prefill-at-scale.json`.
+
+**Session state: all VM-executable work across P0–P8 complete.** Open items are target-hardware-only (P9 reproduction, llama.cpp Vulkan baseline, qualifying memory caps) with rehearsal bundle ready in `scripts/target-validation.sh`. Final honest bottom line documented in `docs/QUALIFYING_STATUS.md`: exact-mode realistic target estimate 5–10 tok/s; the 40 tok/s goal is physically unreachable in exact mode on the specified hardware for this model size; P7 approximate top-2 mode (validated, opt-in) is the fastest correct-evidence configuration identified.
