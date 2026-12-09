@@ -2,7 +2,7 @@
 
 Rust-first research runtime for local, memory-constrained mixture-of-experts inference.
 
-**Status: research specification / bootstrap, not a functioning LLM engine.** No GPU, model download or 120B inference benchmark has been run in this initial package.
+**Status: functioning research runtime (PR #11 branch), correctness-validated on the full 120B model; target-hardware performance validation pending.** What exists and is evidenced today: a Rust engine that executes the complete sha256-verified 116.83B GPT-OSS checkpoint (both shards) through a byte-bounded streaming expert cache with O_DIRECT page-cache-free I/O, router-prediction async prefetch, batched prefill, ring KV with sliding-window correctness validated over 256+ coherent generated tokens, Vulkan/SPIR-V MXFP4 and Q8_0 matvec kernels validated against CPU oracles, VRAM-pinned frequency-guided expert execution, a minimal local HTTP API, and logit parity with pinned llama.cpp (top-5 sets identical on all 5 held-out prompts). Measured decode on the development VM (no GPU): ~1.9 tokens/s on the full 120B — **not** a qualifying number. The central measured finding so far: exact-mode 40 tok/s on the target hardware is bounded by memory-system physics, not kernels — see `benchmarks/results/2026-12-09-p6-feasibility-bandwidth-bounds.json` and the measured updates in `docs/RESEARCH.md`. Target-hardware validation: `scripts/target-validation.sh` on the qualifying machine.
 
 ## North star
 
@@ -36,6 +36,19 @@ git clone https://github.com/Personed/MoEFlux.git
 cd MoEFlux
 python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/budget.py
+
+# Rust runtime (see rust-toolchain.toml; shaders precompiled in-tree)
+cargo build --release
+cargo test --workspace
+
+# real local inference smoke, 20B bring-up checkpoint
+./target/release/moeflux generate-smoke   --model <20b.gguf> --tokenizer <tokenizer.json>   --prompt 'Hello, world!' --max-new-tokens 8 --expert-cache-mib 2048
+
+# local HTTP API: GET /health, POST /generate {"prompt","max_new_tokens"}
+./target/release/moeflux serve --model <model.gguf...> --tokenizer <tokenizer.json> --port 8080
+
+# target-hardware validation bundle (Ryzen 4600G + RX 580 machine)
+bash scripts/target-validation.sh
 ```
 
 The repository is already initialized. Use the phase tracking issues and [DEVIN_GOAL.md](DEVIN_GOAL.md) to start development. The historical publishing script is for an unpublished local seed only; do not run it against this repository.
