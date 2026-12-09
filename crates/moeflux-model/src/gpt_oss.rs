@@ -135,6 +135,7 @@ impl StreamingExpertStore {
                         if let Some(file) = files.get(spec.file_index) {
                             let mut bytes = vec![0_u8; spec.byte_len];
                             if read_exact_at(file, &mut bytes, spec.data_offset).is_ok() {
+                                fadvise_dontneed(file, spec.data_offset, spec.byte_len);
                                 cache.record_miss_bytes(spec.byte_len as u64);
                                 let _ = cache.insert(spec.key.clone(), bytes.into());
                             }
@@ -262,6 +263,7 @@ impl StreamingExpertStore {
                 MoefluxError::InvalidFormat(format!("expert file index {file_index} out of range"))
             })?;
             read_exact_at(file, &mut bytes, offset)?;
+            fadvise_dontneed(file, offset, expert_len);
             self.cache.record_miss_bytes(expert_len as u64);
             let arc: std::sync::Arc<[u8]> = bytes.into();
             if self.cache.insert(key.clone(), arc).is_ok() {
@@ -323,6 +325,7 @@ impl StreamingExpertStore {
             MoefluxError::InvalidFormat(format!("expert file index {file_index} out of range"))
         })?;
         read_exact_at(file, &mut bytes, offset)?;
+        fadvise_dontneed(file, offset, expert_len);
         self.cache.record_miss_bytes(expert_len as u64);
         self.cache.insert(key, bytes.into())
     }
@@ -333,6 +336,26 @@ fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> Result<()> {
     file.read_exact_at(bytes, offset)?;
     Ok(())
 }
+
+/// Drop the just-read file range from page cache. Streaming memory accounting only
+/// stays honest if expert bytes do not also persist as hidden page-cache memory;
+/// the bounded expert cache is the intended residency. Best-effort hint: errors
+/// are ignored because correctness never depends on it.
+#[cfg(unix)]
+fn fadvise_dontneed(file: &File, offset: u64, len: usize) {
+    use std::os::unix::io::AsRawFd;
+    unsafe {
+        libc::posix_fadvise(
+            file.as_raw_fd(),
+            offset as libc::off64_t,
+            len as libc::off64_t,
+            libc::POSIX_FADV_DONTNEED,
+        );
+    }
+}
+
+#[cfg(not(unix))]
+fn fadvise_dontneed(_file: &File, _offset: u64, _len: usize) {}
 
 #[cfg(not(unix))]
 fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> Result<()> {

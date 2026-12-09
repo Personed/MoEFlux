@@ -69,3 +69,14 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - Ring-KV wrap validated semantically: 140-token generation past position 128 stays coherent.
 - generate-smoke now reports memory budget accounting (KV, logits, scratch, expert cache, GPU head bytes) and peak RSS; `moeflux verify` SHA-256-hashes model files for import validation.
 - Long-window locality data point (20B, repetitive generation, 157 forwards): mean 1.63/4 adjacent shared experts, unique slot coverage 0.85 — coverage grows with sequence length; reinforces that cache eviction policy and VRAM/RAM placement are decisive.
+
+
+## 2026-12-09 (7) — P6 decisive analysis: bandwidth bounds vs 40 tok/s; CI green; PR #11
+
+- PR #11 open, CI green (fmt/clippy/test/selftest). Feasibility analysis artifact: `benchmarks/results/2026-12-09-p6-feasibility-bandwidth-bounds.json` — **the central honest research finding so far**:
+  - Trace-driven LRU simulation on real 120B routing (117 tokens): even 12 GiB cache hits only 65%; 40 tok/s would need 26.5 GB/s of SSD bandwidth.
+  - Oracle frequency pinning upper bound: 73% at 12 GiB → 20.4 GB/s; still beyond any single SSD.
+  - CPU RAM ceiling: 1.9 GB active expert bytes/token × 40 tok/s = 76 GB/s > DDR4-3200 peak 51 GB/s — CPU-only execution physically cannot reach 40 tok/s regardless of caching.
+  - Conclusion: exact-mode 40 tok/s is bounded by memory-system physics, not kernels. Routing is diffuse (top-8-of-128 per-layer coverage 39%). Architecture consequence: two-tier VRAM/RAM residency + frequency-aware placement + maximal prefetch overlap; best-effort numbers will be measured and reported honestly; P7 approximate modes are the only path that could reach 40 if these bounds hold, reported separately per rules.
+- Page-cache honesty: `posix_fadvise(DONTNEED)` after expert reads so hidden page-cache memory does not silently help streaming measurements (best-effort, documented; O_DIRECT blocked by non-aligned expert spans).
+- `--routing-trace-out` exports raw per-layer routing for offline cache simulation (`scripts/simulate_cache_trace.py`).

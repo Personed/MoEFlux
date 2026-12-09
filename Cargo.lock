@@ -546,6 +546,7 @@ dependencies = [
 name = "moeflux-model"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "moeflux-cache",
  "moeflux-core",
  "moeflux-format",
