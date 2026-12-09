@@ -60,12 +60,10 @@ pub struct StreamingExpertStore {
     prefetch_tx: std::sync::mpsc::Sender<ExpertFetchSpec>,
     prefetch_workers: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     worker_count: usize,
-    inflight: std::sync::Arc<
-        (
-            std::sync::Mutex<std::collections::HashSet<ExpertKey>>,
-            std::sync::Condvar,
-        ),
-    >,
+    inflight: std::sync::Arc<(
+        std::sync::Mutex<std::collections::HashSet<ExpertKey>>,
+        std::sync::Condvar,
+    )>,
     shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
     worker_handles: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
