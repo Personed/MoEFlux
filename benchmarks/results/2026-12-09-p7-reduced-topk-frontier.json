@@ -58,5 +58,12 @@
       "long_gen_48tok": "degeneration observed: incoherent transition and repetition"
     }
   },
-  "conclusion": "top-2 is the viable approximate mode: 1.72x speedup with mild-moderate logit drift and coherent long generations; top-1 degrades quality materially (20% argmax agreement, visible degeneration). Even top-2 does not reach 40 tok/s on target hardware alone: exact-mode estimate 5-16 tok/s scales to roughly 9-27 tok/s. 40 tok/s remains unreachable without additional approximate techniques; all such modes stay opt-in and non-qualifying."
+  "conclusion": "top-2 is the viable approximate mode: 1.72x speedup with mild-moderate logit drift and coherent long generations; top-1 degrades quality materially (20% argmax agreement, visible degeneration). Even top-2 does not reach 40 tok/s on target hardware alone: exact-mode estimate 5-16 tok/s scales to roughly 9-27 tok/s. 40 tok/s remains unreachable without additional approximate techniques; all such modes stay opt-in and non-qualifying.",
+  "pinning_coverage_by_mode": {
+    "method": "465 hottest slots (the VRAM-pinnable count at 6GiB) over use-count distributions per mode, measured on the 117-token exact-routing trace; routing distribution itself is unchanged by truncation",
+    "exact_top4": 0.515,
+    "exp_top2": 0.608,
+    "exp_top1": 0.708,
+    "implication": "reduced-topk modes concentrate uses on hotter experts, so VRAM pinning covers more of the remaining traffic \u2014 compounds the bandwidth reduction"
+  }
 }
