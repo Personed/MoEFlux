@@ -93,6 +93,9 @@ enum Command {
         #[arg(long, default_value_t = 4096)]
         expert_cache_mib: usize,
         #[arg(long, default_value_t = 8)]
+        /// EXPERIMENTAL approximate mode; output labeled non-exact.
+        #[arg(long, default_value_t = 0)]
+        experimental_topk: usize,
         top_k: usize,
     },
     /// Hash model files with SHA-256 and optionally compare against reference/model-manifest.json.
@@ -198,7 +201,15 @@ fn run() -> Result<()> {
             prompts,
             expert_cache_mib,
             top_k,
-        } => quality_check(&model, &tokenizer, &prompts, expert_cache_mib, top_k)?,
+            experimental_topk,
+        } => quality_check(
+            &model,
+            &tokenizer,
+            &prompts,
+            expert_cache_mib,
+            top_k,
+            experimental_topk,
+        )?,
         Command::Verify { model } => verify_models(&model)?,
         Command::KernelSelftest => kernel_selftest()?,
         Command::Serve {
@@ -1254,7 +1265,10 @@ fn quality_check(
     prompts_path: &PathBuf,
     expert_cache_mib: usize,
     top_k: usize,
+    experimental_topk: usize,
 ) -> Result<()> {
+    moeflux_model::gpt_oss::EXPERIMENTAL_TOPK_OVERRIDE
+        .store(experimental_topk, std::sync::atomic::Ordering::Relaxed);
     let model = GptOssModel::open_streaming_experts(paths, expert_cache_mib * 1024 * 1024)?;
     let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path)
         .map_err(|error| MoefluxError::InvalidInput(format!("tokenizer load failed: {error}")))?;
@@ -1312,6 +1326,9 @@ fn quality_check(
             "schema_version": 1,
             "result_type": "quality_prefill_logits",
             "implementation": "moeflux",
+            "experimental_approximate_mode": (experimental_topk > 0).then(|| format!(
+                "APPROXIMATE experimental mode: top-{experimental_topk} experts instead of native top-4; NOT exact inference"
+            )),
             "prompts": results,
         }))
         .expect("json")
