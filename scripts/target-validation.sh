@@ -46,8 +46,12 @@ run_capped() {
 #    script before the model files have ever been read (e.g. right after download) — the
 #    first run is naturally cold. If sudo is available, uncomment the drop_caches line.
 for mode in cold warm; do
-  if [ "$mode" = cold ] && [ "${MOEFLUX_DROP_CACHES:-0}" = 1 ]; then
-    sync && echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null || echo "warn: drop_caches skipped (no root); cold state not guaranteed" 
+  if [ "$mode" = cold ]; then
+    # sudo-free cold cache: evict the model files' pages via posix_fadvise(DONTNEED)
+    python3 scripts/drop-file-cache.py \
+      benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00001-of-00002.gguf \
+      benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00002-of-00002.gguf \
+      > "$OUT/drop-cache.log" 2>&1 || echo "warn: fadvise eviction failed; cold state not guaranteed"
   fi
   run_capped "moefluxbench-gen-$mode" ./target/release/moeflux generate-smoke \
     --model benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00001-of-00002.gguf benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00002-of-00002.gguf \
