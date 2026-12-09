@@ -143,3 +143,11 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - qwen-smoke on templated prompt generates `Hello! 😊 How can` — exact continuation of the llama.cpp reference (`Hello! 😊`). Evidence: benchmarks/results/2026-12-09-p8-qwen3moe-adapter-parity.json.
 - Key format discovery: unsloth Q4_K_M mixes down-expert quantization per layer (24 layers Q6_K, 24 Q4_K) — per-layer dispatch implemented after assert-driven debugging.
 - Decode 1.03 tok/s VM uncapped — correctness slice only; adapter has no prefetch/VRAM pipelining yet.
+
+## 2026-12-09 (19) — KL harness, sustained-384, roofline, portability, licenses
+
+- Numeric logit-parity harness vs pinned llama.cpp built (C++ probe against libllama) and measured on 4 held-out prompts: argmax 4/4, top-64 overlap 60-63/64, mean approx-KL 0.021 nats (top-64 truncated approximation; proposed threshold 0.01 — near, caveats documented).
+- 384-token sustained coherent generation on full 120B (1.73 tok/s VM) — KV ring + cache stability over long horizon.
+- MXFP4 kernel measured near roofline: 5.23 GB/s/core production granularity — exact-mode compute ceiling ~10-13 tok/s ideal on 6-core target, co-limited with RAM bandwidth. Revised exact estimate 5-10 tok/s realistic.
+- Windows cross-compile fixed and locked in CI (cargo check x86_64-pc-windows-msvc). docs/THIRD_PARTY_LICENSES.md (P8.6), docs/INSTALL.md (P8.3), docs/QUALIFYING_STATUS.md completion-contract assessment.
+- Pinning coverage analysis refined: reduced-topk concentrates uses — 465 hottest slots cover 51.5/60.8/70.8% of uses at top-4/2/1.
