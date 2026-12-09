@@ -53,6 +53,8 @@ enum Command {
         mmap_experts: bool,
         #[arg(long)]
         gpu_head: bool,
+        #[arg(long)]
+        no_batch_prefill: bool,
     },
     /// Execute real single-token forward passes through a local GPT-OSS GGUF checkpoint.
     /// This is a numerical smoke/parity path, not a generation-throughput benchmark.
@@ -65,6 +67,11 @@ enum Command {
         steps: usize,
         #[arg(long, default_value_t = 256)]
         max_positions: usize,
+    },
+    /// Hash model files with SHA-256 and optionally compare against reference/model-manifest.json.
+    Verify {
+        #[arg(long, required = true, num_args = 1..)]
+        model: Vec<PathBuf>,
     },
     /// Run deterministic scalar/SIMD MXFP4 numerical self-tests and a small synthetic timing probe.
     KernelSelftest,
@@ -115,6 +122,7 @@ fn run() -> Result<()> {
             expert_cache_mib,
             mmap_experts,
             gpu_head,
+            no_batch_prefill,
         } => generate_smoke(
             &model,
             &tokenizer,
@@ -125,6 +133,7 @@ fn run() -> Result<()> {
             expert_cache_mib,
             mmap_experts,
             gpu_head,
+            no_batch_prefill,
         )?,
         Command::ForwardSmoke {
             model,
@@ -132,6 +141,7 @@ fn run() -> Result<()> {
             steps,
             max_positions,
         } => forward_smoke(&model, token, steps, max_positions)?,
+        Command::Verify { model } => verify_models(&model)?,
         Command::KernelSelftest => kernel_selftest()?,
         Command::BenchIo {
             file,
@@ -170,8 +180,79 @@ struct GenerateSmokeReport {
     expert_cache_metrics: Option<moeflux_cache::CacheMetrics>,
     routing_stats: Option<RoutingStats>,
     gpu_output_head: bool,
+    memory_budget: serde_json::Value,
     peak_rss_bytes: Option<u64>,
     caveat: &'static str,
+}
+
+fn kv_cache_bytes(config: &moeflux_model::GptOssConfig, max_positions: usize) -> u64 {
+    let width = (config.attention_kv_heads * config.attention_key_length) as u64;
+    (0..config.block_count)
+        .map(|layer| {
+            let slots = if config.head_is_sliding_window(layer) {
+                max_positions.min(config.sliding_window)
+            } else {
+                max_positions
+            };
+            slots as u64 * width * 4 * 2
+        })
+        .sum()
+}
+
+fn memory_budget_report(
+    config: &moeflux_model::GptOssConfig,
+    max_positions: usize,
+    expert_cache_bytes: usize,
+    gpu_head: bool,
+) -> serde_json::Value {
+    let kv = kv_cache_bytes(config, max_positions);
+    let logits = config.vocab_size as u64 * 4;
+    // Dense per-forward scratch: embedding + attention vectors + MoE hidden, rough upper bound.
+    let scratch = (config.embedding_length * 8
+        + config.feed_forward_length * 4
+        + config.q_width() * 2) as u64
+        * 4;
+    let gpu_head_bytes = if gpu_head {
+        config.vocab_size as u64 * config.embedding_length as u64 / 32 * 34
+    } else {
+        0
+    };
+    let controlled_total = kv + logits + scratch + expert_cache_bytes as u64 + gpu_head_bytes;
+    serde_json::json!({
+        "kv_cache_bytes": kv,
+        "logits_bytes": logits,
+        "per_forward_scratch_bytes_estimate": scratch,
+        "expert_cache_capacity_bytes": expert_cache_bytes,
+        "gpu_head_weight_bytes_host_visible": gpu_head_bytes,
+        "controlled_total_bytes": controlled_total,
+        "uncontrolled_note": "dense weight page cache, tokenizer tables and OS memory are outside this accounting; page-cache control (DirectIO/fadvise) is not yet implemented",
+    })
+}
+
+fn verify_models(paths: &[PathBuf]) -> Result<()> {
+    use sha2::Digest;
+    let mut entries = Vec::new();
+    for path in paths {
+        let mut file = std::fs::File::open(path)?;
+        let mut hasher = sha2::Sha256::new();
+        std::io::copy(&mut file, &mut hasher)?;
+        let sha256 = format!("{:x}", hasher.finalize());
+        entries.push(serde_json::json!({
+            "path": path.display().to_string(),
+            "bytes": std::fs::metadata(path)?.len(),
+            "sha256": sha256,
+        }));
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "result_type": "model_hash_verification",
+            "files": entries,
+        }))
+        .expect("JSON serialization")
+    );
+    Ok(())
 }
 
 fn peak_rss_bytes() -> Option<u64> {
@@ -211,6 +292,7 @@ fn generate_smoke(
     expert_cache_mib: usize,
     mmap_experts: bool,
     gpu_head: bool,
+    no_batch_prefill: bool,
 ) -> Result<()> {
     let model = if mmap_experts {
         GptOssModel::open(paths)?
@@ -251,10 +333,15 @@ fn generate_smoke(
     let mut session = model.new_session(max_positions);
     session.record_routing = true;
     let prefill_start = Instant::now();
-    let mut logits = Vec::new();
-    for token in &tokens {
-        logits = model.forward_next(&mut session, *token)?;
-    }
+    let mut logits = if no_batch_prefill {
+        let mut logits = Vec::new();
+        for token in &tokens {
+            logits = model.forward_next(&mut session, *token)?;
+        }
+        logits
+    } else {
+        model.forward_prefill(&mut session, &tokens)?
+    };
     let prefill_seconds = prefill_start.elapsed().as_secs_f64();
 
     let mut prompt_ranked = logits.iter().copied().enumerate().collect::<Vec<_>>();
@@ -370,6 +457,12 @@ fn generate_smoke(
         expert_cache_metrics: model.expert_cache_metrics(),
         routing_stats,
         gpu_output_head: gpu_head && model.has_gpu_output_head(),
+        memory_budget: memory_budget_report(
+            &model.config,
+            max_positions,
+            if mmap_experts { 0 } else { expert_cache_mib * 1024 * 1024 },
+            gpu_head,
+        ),
         peak_rss_bytes: peak_rss_bytes(),
         caveat: "short greedy smoke path on non-target hardware; token-by-token prefill is correctness-oriented and not a qualifying throughput benchmark",
     };

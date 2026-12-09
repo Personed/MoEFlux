@@ -636,6 +636,153 @@ impl GptOssModel {
     pub fn forward_next(&self, session: &mut GptOssSession, token: u32) -> Result<Vec<f32>> {
         forward_token(self, session, token)
     }
+
+    pub fn forward_prefill(&self, session: &mut GptOssSession, tokens: &[u32]) -> Result<Vec<f32>> {
+        forward_batch_prefill(self, session, tokens)
+    }
+}
+
+/// Batched MoE for prefill: groups positions per expert so each expert matrix is
+/// dequantized/read once for all positions routed to it. Exact mode: identical experts,
+/// weights and routing as the sequential path; only arithmetic batching order changes.
+fn moe_batched(
+    model: &GptOssModel,
+    layer: usize,
+    inputs: &[Vec<f32>],
+) -> Result<(Vec<Vec<f32>>, Vec<Vec<usize>>)> {
+    let cfg = &model.config;
+    let prefix = format!("blk.{layer}");
+    let n = inputs.len();
+
+    let mut selected_per_pos = Vec::with_capacity(n);
+    let mut weights_per_pos = Vec::with_capacity(n);
+    for input in inputs {
+        let mut router = model.matvec(&format!("{prefix}.ffn_gate_inp.weight"), input)?;
+        add_bias(
+            &mut router,
+            &model.vector_row(&format!("{prefix}.ffn_gate_inp.bias"), 0)?,
+        )?;
+        validate_width(&router, cfg.expert_count, "router")?;
+        let mut ranked = router.iter().copied().enumerate().collect::<Vec<_>>();
+        ranked.sort_by(|(ia, a), (ib, b)| {
+            b.partial_cmp(a)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| ia.cmp(ib))
+        });
+        let selected = ranked[..cfg.expert_used_count].to_vec();
+        let max_logit = selected
+            .iter()
+            .map(|(_, value)| *value)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let denominator = selected
+            .iter()
+            .map(|(_, value)| (*value - max_logit).exp())
+            .sum::<f32>();
+        let weights = selected
+            .iter()
+            .map(|(_, logit)| (logit - max_logit).exp() / denominator)
+            .collect::<Vec<_>>();
+        selected_per_pos.push(
+            selected
+                .iter()
+                .map(|(expert, _)| *expert)
+                .collect::<Vec<_>>(),
+        );
+        weights_per_pos.push(weights);
+    }
+
+    // Group positions per expert, preserving per-position routing weights.
+    let mut groups: std::collections::BTreeMap<usize, Vec<(usize, f32)>> =
+        std::collections::BTreeMap::new();
+    for (pos_index, experts) in selected_per_pos.iter().enumerate() {
+        for (slot, expert) in experts.iter().enumerate() {
+            groups
+                .entry(*expert)
+                .or_default()
+                .push((pos_index, weights_per_pos[pos_index][slot]));
+        }
+    }
+    let all_experts = groups.keys().copied().collect::<Vec<_>>();
+    model.prefetch_experts(layer, &all_experts);
+
+    let mut outputs = vec![vec![0.0_f32; cfg.embedding_length]; n];
+    let streaming = match &model.expert_backend {
+        ExpertBackend::Streaming(store) => Some(store),
+        ExpertBackend::Mmap => None,
+    };
+
+    for (expert, members) in groups {
+        let member_inputs = members
+            .iter()
+            .map(|(pos_index, _)| inputs[*pos_index].as_slice())
+            .collect::<Vec<_>>();
+        let gate_name = format!("{prefix}.ffn_gate_exps.weight");
+        let up_name = format!("{prefix}.ffn_up_exps.weight");
+        let down_name = format!("{prefix}.ffn_down_exps.weight");
+        let gate_bias = model.vector_row(&format!("{prefix}.ffn_gate_exps.bias"), expert)?;
+        let up_bias = model.vector_row(&format!("{prefix}.ffn_up_exps.bias"), expert)?;
+        let down_bias = model.vector_row(&format!("{prefix}.ffn_down_exps.bias"), expert)?;
+
+        let compute_multi = |name: &str, input_refs: &[&[f32]]| -> Result<Vec<Vec<f32>>> {
+            let (file_index, file, tensor) = model.tensor_entry_indexed(name)?;
+            match streaming {
+                Some(store) => {
+                    let (lease, bytes) = store.expert_matrix(file_index, tensor, expert)?;
+                    let out = expert_matvec_packed_multi(tensor, &bytes, input_refs);
+                    drop(lease);
+                    out
+                }
+                None => {
+                    validate_expert_tensor(tensor, expert, input_refs[0].len())?;
+                    let input_len = tensor.dimensions[0] as usize;
+                    let outputs_len = tensor.dimensions[1] as usize;
+                    let row_bytes = tensor.quant_type.byte_len(input_len as u64)? as usize;
+                    let expert_len = row_bytes * outputs_len;
+                    let start = expert * expert_len;
+                    let all_bytes = file.tensor_bytes(tensor)?;
+                    let bytes = all_bytes.get(start..start + expert_len).ok_or_else(|| {
+                        MoefluxError::InvalidFormat(format!(
+                            "{} expert range out of bounds",
+                            tensor.name
+                        ))
+                    })?;
+                    expert_matvec_packed_multi(tensor, bytes, input_refs)
+                }
+            }
+        };
+
+        let gates = compute_multi(&gate_name, &member_inputs)?;
+        let ups = compute_multi(&up_name, &member_inputs)?;
+
+        let mut hidden_inputs = Vec::with_capacity(members.len());
+        for member in 0..members.len() {
+            let mut hidden = vec![0.0; cfg.feed_forward_length];
+            for i in 0..cfg.feed_forward_length {
+                hidden[i] = swiglu_oai(
+                    gates[member][i] + gate_bias[i],
+                    ups[member][i] + up_bias[i],
+                    1.702,
+                    7.0,
+                );
+            }
+            hidden_inputs.push(hidden);
+        }
+        let hidden_refs = hidden_inputs
+            .iter()
+            .map(|hidden| hidden.as_slice())
+            .collect::<Vec<_>>();
+        let downs = compute_multi(&down_name, &hidden_refs)?;
+
+        for (member, (pos_index, routing_weight)) in members.iter().enumerate() {
+            for (dst, value) in outputs[*pos_index]
+                .iter_mut()
+                .zip(downs[member].iter().zip(down_bias.iter()))
+            {
+                *dst += routing_weight * (value.0 + value.1);
+            }
+        }
+    }
+    Ok((outputs, selected_per_pos))
 }
 
 pub fn forward_token(
@@ -757,6 +904,134 @@ pub fn forward_token(
     std::mem::swap(&mut session.previous_routing, &mut session.current_routing);
     session.current_routing.clear();
     session.position += 1;
+    Ok(logits)
+}
+
+/// Batched prefill: execute a slice of prompt tokens with position-parallel MoE
+/// batching. Produces the logits of the final token and advances the session by
+/// `tokens.len()` positions. Attention remains exact per-position causal; MoE uses
+/// the same experts/weights with dequant-amortized batched arithmetic.
+pub fn forward_batch_prefill(
+    model: &GptOssModel,
+    session: &mut GptOssSession,
+    tokens: &[u32],
+) -> Result<Vec<f32>> {
+    let cfg = &model.config;
+    if tokens.is_empty() {
+        return Err(MoefluxError::InvalidInput("empty prefill batch".into()));
+    }
+    if tokens.len() == 1 {
+        return forward_token(model, session, tokens[0]);
+    }
+    let base = session.position;
+    let n = tokens.len();
+    let mut xs = Vec::with_capacity(n);
+    for &token in tokens {
+        if token as usize >= cfg.vocab_size {
+            return Err(MoefluxError::InvalidInput(format!(
+                "token {token} outside vocabulary {}",
+                cfg.vocab_size
+            )));
+        }
+        xs.push(model.embedding(token)?);
+    }
+    let mut token_routing: Vec<Vec<Vec<usize>>> = vec![Vec::new(); n];
+
+    for layer in 0..cfg.block_count {
+        let prefix = format!("blk.{layer}");
+        // Attention phase: positions are independent given KV causality.
+        let mut attn_inputs = Vec::with_capacity(n);
+        for x in xs.iter() {
+            attn_inputs.push(model.rms_norm(x, &format!("{prefix}.attn_norm.weight"))?);
+        }
+        for (i, x) in xs.iter_mut().enumerate() {
+            let pos = base + i;
+            let residual = x.clone();
+            let attn_input = &attn_inputs[i];
+            let mut q = model.matvec(&format!("{prefix}.attn_q.weight"), attn_input)?;
+            add_bias(
+                &mut q,
+                &model.vector_row(&format!("{prefix}.attn_q.bias"), 0)?,
+            )?;
+            let mut k = model.matvec(&format!("{prefix}.attn_k.weight"), attn_input)?;
+            add_bias(
+                &mut k,
+                &model.vector_row(&format!("{prefix}.attn_k.bias"), 0)?,
+            )?;
+            let mut v = model.matvec(&format!("{prefix}.attn_v.weight"), attn_input)?;
+            add_bias(
+                &mut v,
+                &model.vector_row(&format!("{prefix}.attn_v.bias"), 0)?,
+            )?;
+            rotate_heads(
+                &model.rope,
+                &mut q,
+                pos,
+                cfg.attention_heads,
+                cfg.attention_key_length,
+            );
+            rotate_heads(
+                &model.rope,
+                &mut k,
+                pos,
+                cfg.attention_kv_heads,
+                cfg.attention_key_length,
+            );
+            write_kv(session, layer, pos, cfg, &k, &v);
+            let sinks = model.vector_row(&format!("{prefix}.attn_sinks.weight"), 0)?;
+            let attn_out = attention(model, session, layer, pos, &q, &sinks)?;
+            let mut projected = model.matvec(&format!("{prefix}.attn_output.weight"), &attn_out)?;
+            add_bias(
+                &mut projected,
+                &model.vector_row(&format!("{prefix}.attn_output.bias"), 0)?,
+            )?;
+            for (dst, (a, b)) in x.iter_mut().zip(residual.iter().zip(projected.iter())) {
+                *dst = a + b;
+            }
+        }
+
+        // MoE phase: batched across positions.
+        let mut ffn_inputs = Vec::with_capacity(n);
+        for x in xs.iter() {
+            ffn_inputs.push(model.rms_norm(x, &format!("{prefix}.post_attention_norm.weight"))?);
+        }
+        let residuals = xs.clone();
+        let (moe_outs, selected) = moe_batched(model, layer, &ffn_inputs)?;
+        for (i, x) in xs.iter_mut().enumerate() {
+            for (dst, (a, b)) in x
+                .iter_mut()
+                .zip(residuals[i].iter().zip(moe_outs[i].iter()))
+            {
+                *dst = a + b;
+            }
+            token_routing[i].push(selected[i].clone());
+        }
+    }
+
+    // Record routing in the same token-major order as the sequential path.
+    for experts_by_layer in &token_routing {
+        if session.record_routing {
+            session.routing_log.extend(experts_by_layer.iter().cloned());
+        }
+        session.previous_routing = experts_by_layer.clone();
+    }
+
+    let final_norm = model.rms_norm(xs.last().expect("nonempty batch"), "output_norm.weight")?;
+    #[cfg(feature = "gpu")]
+    let logits = {
+        let gpu_result = model.gpu_head.lock().ok().and_then(|slot| {
+            slot.as_ref()
+                .map(|head| head.matvec.run(&head.ctx, &final_norm))
+        });
+        match gpu_result {
+            Some(Ok(logits)) => logits,
+            Some(Err(error)) => return Err(error),
+            None => model.matvec("output.weight", &final_norm)?,
+        }
+    };
+    #[cfg(not(feature = "gpu"))]
+    let logits = model.matvec("output.weight", &final_norm)?;
+    session.position += n;
     Ok(logits)
 }
 
@@ -1106,6 +1381,118 @@ fn quant_dot(quant: QuantType, packed: &[u8], input: &[f32]) -> Result<f32> {
             "matvec for quantized type {quant:?}"
         ))),
     }
+}
+
+#[inline]
+fn dot32(values: &[f32; 32], input: &[f32]) -> f32 {
+    debug_assert!(input.len() >= 32);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        {
+            // SAFETY: features detected; slices are exactly 32 elements.
+            return unsafe { dot32_avx2(values, input) };
+        }
+    }
+    let mut sum = 0.0_f32;
+    for (value, rhs) in values.iter().zip(input.iter()) {
+        sum += value * rhs;
+    }
+    sum
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot32_avx2(values: &[f32; 32], input: &[f32]) -> f32 {
+    use std::arch::x86_64::*;
+    let mut acc = _mm256_setzero_ps();
+    for lane in 0..4 {
+        let v = _mm256_loadu_ps(values.as_ptr().add(lane * 8));
+        let x = _mm256_loadu_ps(input.as_ptr().add(lane * 8));
+        acc = _mm256_fmadd_ps(v, x, acc);
+    }
+    let mut lanes = [0.0_f32; 8];
+    _mm256_storeu_ps(lanes.as_mut_ptr(), acc);
+    lanes.iter().sum()
+}
+
+/// Dot one packed row against several inputs in a single pass over the packed bytes.
+/// Dequantized block values are reused across inputs, amortizing dequantization and
+/// packed-weight memory traffic in batched prefill. Scalar ordering per dot product.
+fn quant_dot_multi(quant: QuantType, packed: &[u8], inputs: &[&[f32]]) -> Result<Vec<f32>> {
+    let mut acc = vec![0.0_f32; inputs.len()];
+    match quant {
+        QuantType::Mxfp4 => {
+            let (block_values, block_bytes) = QuantType::Mxfp4.block_layout();
+            let (block_values, block_bytes) = (block_values as usize, block_bytes as usize);
+            for (block_index, block) in packed.chunks_exact(block_bytes).enumerate() {
+                let scale = moeflux_kernels::mxfp4::e8m0_to_f32_half(block[0]);
+                let base = block_index * block_values;
+                let mut values = [0.0_f32; 32];
+                for (j, byte) in block[1..].iter().enumerate() {
+                    values[j] = moeflux_kernels::mxfp4::KVALUES_MXFP4[(byte & 0x0f) as usize]
+                        as f32
+                        * scale;
+                    values[j + 16] =
+                        moeflux_kernels::mxfp4::KVALUES_MXFP4[(byte >> 4) as usize] as f32 * scale;
+                }
+                for (dst, input) in acc.iter_mut().zip(inputs.iter()) {
+                    *dst += dot32(&values, &input[base..base + 32]);
+                }
+            }
+        }
+        QuantType::Q8_0 => {
+            let (block_values, block_bytes) = QuantType::Q8_0.block_layout();
+            let (block_values, block_bytes) = (block_values as usize, block_bytes as usize);
+            for (block_index, block) in packed.chunks_exact(block_bytes).enumerate() {
+                let scale = moeflux_kernels::q8_0::fp16_bits_to_f32(u16::from_le_bytes([
+                    block[0], block[1],
+                ]));
+                let base = block_index * block_values;
+                let mut values = [0.0_f32; 32];
+                for (j, byte) in block[2..].iter().enumerate() {
+                    values[j] = (*byte as i8) as f32 * scale;
+                }
+                for (dst, input) in acc.iter_mut().zip(inputs.iter()) {
+                    *dst += dot32(&values, &input[base..base + 32]);
+                }
+            }
+        }
+        other => {
+            return Err(MoefluxError::Unsupported(format!(
+                "batched multi-input dot not implemented for {other}"
+            )))
+        }
+    }
+    Ok(acc)
+}
+
+/// Multi-input expert matvec: one pass over packed expert bytes serving several positions.
+fn expert_matvec_packed_multi(
+    tensor: &TensorInfo,
+    bytes: &[u8],
+    inputs: &[&[f32]],
+) -> Result<Vec<Vec<f32>>> {
+    let input_len = tensor.dimensions[0] as usize;
+    let outputs = tensor.dimensions[1] as usize;
+    let row_bytes = tensor.quant_type.byte_len(input_len as u64)? as usize;
+    let per_row = (0..outputs)
+        .into_par_iter()
+        .map(|row| {
+            let start = row * row_bytes;
+            let row_slice = bytes
+                .get(start..start + row_bytes)
+                .ok_or_else(|| MoefluxError::InvalidFormat("multi row out of bounds".into()))?;
+            quant_dot_multi(tensor.quant_type, row_slice, inputs)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut result = vec![vec![0.0_f32; outputs]; inputs.len()];
+    for (row, values) in per_row.iter().enumerate() {
+        for (input_index, value) in values.iter().enumerate() {
+            result[input_index][row] = *value;
+        }
+    }
+    Ok(result)
 }
 
 fn dot_f32_local(lhs: &[f32], rhs: &[f32]) -> f32 {

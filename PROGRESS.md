@@ -61,3 +61,11 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - `--gpu-head` in generate-smoke: output.weight (615MB Q8) uploaded once into a persistent Vulkan buffer (`PersistentMatvec`), per-token input upload + logit readback. Greedy tokens match CPU baseline exactly on lavapipe (`benchmarks/results/2026-12-09-p3-gpu-output-head-parity.json`). lavapipe is slower than CPU AVX2 as expected for software emulation; the win is architectural — on Polaris the head stops re-streaming 615MB/token and runs on GPU bandwidth instead of RAM.
 - Ring-buffer KV cache: sliding-window layers allocate only `sliding_window` positions with modular indexing (exactness preserved by construction — window never exceeds slots; full-attention layers unchanged). 120B KV at 4096 positions drops ~604MB -> ~311MB; larger contexts save more.
 - Validation: 8-token greedy continuation bit-identical pre/post ring change. Wrap-past-128 long generation check in progress.
+
+
+## 2026-12-09 (6) — P2: batched prefill validated (1.87x); memory accounting; verify command
+
+- Batched prefill (`forward_batch_prefill` + `moe_batched` + AVX2 multi-input expert kernel): positions grouped per expert, packed rows dequantized once per group. 120-token prompt on 20B: prefill 4.05 -> 7.58 tok/s (1.87x) with bit-identical greedy tokens and identical top logits vs sequential control (`benchmarks/results/2026-12-09-p2-batched-prefill.json`). First scalar iteration measured 0.68x (honest negative), vectorization fixed it — evidence logged for both.
+- Ring-KV wrap validated semantically: 140-token generation past position 128 stays coherent.
+- generate-smoke now reports memory budget accounting (KV, logits, scratch, expert cache, GPU head bytes) and peak RSS; `moeflux verify` SHA-256-hashes model files for import validation.
+- Long-window locality data point (20B, repetitive generation, 157 forwards): mean 1.63/4 adjacent shared experts, unique slot coverage 0.85 — coverage grows with sequence length; reinforces that cache eviction policy and VRAM/RAM placement are decisive.

@@ -512,6 +512,7 @@ dependencies = [
  "moeflux-store",
  "serde",
  "serde_json",
+ "sha2",
  "tokenizers",
 ]
 
