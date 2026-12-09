@@ -1,0 +1,23 @@
+{
+  "experiment": "P8.5 Qwen3MoE adapter correctness validation vs llama.cpp reference",
+  "date": "2026-12-09",
+  "status": "validated CPU (first-generation parity)",
+  "model": "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF Q4_K_M, 48 layers, 128 experts top-8",
+  "prompt": "<|im_start|>user\\nHello, world!<|im_end|>\\n<|im_start|>assistant\\n (chat template, matching llama-completion default behavior)",
+  "llama_reference_text": "Hello! \ud83d\ude0a",
+  "moeflux_text": "Hello! \ud83d\ude0a How can",
+  "moeflux_tokens": [
+    9707,
+    0,
+    26525,
+    232,
+    2585,
+    646
+  ],
+  "result": "PARITY: moeflux output exactly extends the llama.cpp reference prefix",
+  "implementation_notes": [
+    "unsloth mixed quantization discovered: ffn_down_exps is Q6_K in 24 layers and Q4_K in 24 \u2014 per-layer dispatch required",
+    "output.weight is Q6_K, token_embd Q4_K, attention tensors Q4_K, router+norms F32",
+    "decode 1.03 tok/s on VM uncapped \u2014 correctness slice, no prefetch/VRAM paths; not a performance measurement"
+  ]
+}

@@ -137,3 +137,9 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - `crates/moeflux-model/src/qwen3moe.rs`: full qwen3moe forward path — RMS norm, per-head q/k RMS norm, NeoX RoPE (theta 1e7, no YaRN), GQA full attention (no sinks/window), softmax router over 128 experts with renormalized top-8, silu MLP, streaming expert cache (Q4_K gate/up + Q6_K down), Q4_K embedding row dequant, Q6_K output head. Checkpoint: unsloth Qwen3-30B-A3B-Instruct-2507 Q4_K_M (bartowski mirrors returned 401).
 - llama.cpp reference observed applying chat template by default; parity probe uses the same templated prompt on both sides.
 - Status: correctness validation in progress; NOT yet validated against llama.cpp reference. Adapter is a text-only correctness slice — no prefetch/VRAM paths yet.
+
+## 2026-12-09 (18) — Qwen3MoE adapter parity validated vs llama.cpp
+
+- qwen-smoke on templated prompt generates `Hello! 😊 How can` — exact continuation of the llama.cpp reference (`Hello! 😊`). Evidence: benchmarks/results/2026-12-09-p8-qwen3moe-adapter-parity.json.
+- Key format discovery: unsloth Q4_K_M mixes down-expert quantization per layer (24 layers Q6_K, 24 Q4_K) — per-layer dispatch implemented after assert-driven debugging.
+- Decode 1.03 tok/s VM uncapped — correctness slice only; adapter has no prefetch/VRAM pipelining yet.
