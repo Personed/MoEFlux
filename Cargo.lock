@@ -549,6 +549,7 @@ dependencies = [
  "moeflux-core",
  "moeflux-format",
  "moeflux-kernels",
+ "moeflux-vulkan",
  "rayon",
  "serde",
 ]

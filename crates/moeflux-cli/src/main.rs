@@ -51,6 +51,8 @@ enum Command {
         expert_cache_mib: usize,
         #[arg(long)]
         mmap_experts: bool,
+        #[arg(long)]
+        gpu_head: bool,
     },
     /// Execute real single-token forward passes through a local GPT-OSS GGUF checkpoint.
     /// This is a numerical smoke/parity path, not a generation-throughput benchmark.
@@ -112,6 +114,7 @@ fn run() -> Result<()> {
             no_add_bos,
             expert_cache_mib,
             mmap_experts,
+            gpu_head,
         } => generate_smoke(
             &model,
             &tokenizer,
@@ -121,6 +124,7 @@ fn run() -> Result<()> {
             no_add_bos,
             expert_cache_mib,
             mmap_experts,
+            gpu_head,
         )?,
         Command::ForwardSmoke {
             model,
@@ -165,6 +169,7 @@ struct GenerateSmokeReport {
     expert_cache_resident_bytes: Option<usize>,
     expert_cache_metrics: Option<moeflux_cache::CacheMetrics>,
     routing_stats: Option<RoutingStats>,
+    gpu_output_head: bool,
     peak_rss_bytes: Option<u64>,
     caveat: &'static str,
 }
@@ -205,12 +210,16 @@ fn generate_smoke(
     no_add_bos: bool,
     expert_cache_mib: usize,
     mmap_experts: bool,
+    gpu_head: bool,
 ) -> Result<()> {
     let model = if mmap_experts {
         GptOssModel::open(paths)?
     } else {
         GptOssModel::open_streaming_experts(paths, expert_cache_mib * 1024 * 1024)?
     };
+    if gpu_head {
+        model.enable_gpu_output_head()?;
+    }
     let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path).map_err(|error| {
         MoefluxError::InvalidInput(format!(
             "failed to load tokenizer {}: {error}",
@@ -360,6 +369,7 @@ fn generate_smoke(
         expert_cache_resident_bytes: model.expert_cache_resident_bytes(),
         expert_cache_metrics: model.expert_cache_metrics(),
         routing_stats,
+        gpu_output_head: gpu_head && model.has_gpu_output_head(),
         peak_rss_bytes: peak_rss_bytes(),
         caveat: "short greedy smoke path on non-target hardware; token-by-token prefill is correctness-oriented and not a qualifying throughput benchmark",
     };

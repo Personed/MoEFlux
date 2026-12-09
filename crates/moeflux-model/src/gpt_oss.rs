@@ -14,6 +14,21 @@ pub struct GptOssModel {
     pub config: GptOssConfig,
     rope: YarnRope,
     expert_backend: ExpertBackend,
+    #[cfg(feature = "gpu")]
+    gpu_head: std::sync::Mutex<Option<GpuOutputHead>>,
+}
+
+#[cfg(feature = "gpu")]
+struct GpuOutputHead {
+    ctx: moeflux_vulkan::compute::VulkanContext,
+    matvec: moeflux_vulkan::compute::PersistentMatvec,
+}
+
+#[cfg(feature = "gpu")]
+impl Drop for GpuOutputHead {
+    fn drop(&mut self) {
+        self.matvec.destroy(&self.ctx);
+    }
 }
 
 enum ExpertBackend {
@@ -330,6 +345,8 @@ fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> Result<()> {
 
 pub struct GptOssSession {
     pub position: usize,
+    /// Ring slots per layer: sliding-window layers only need `sliding_window` positions.
+    layer_slots: Vec<usize>,
     pub record_routing: bool,
     /// Flattened per-layer selected expert ids, in execution order (layer-major within each token).
     pub routing_log: Vec<Vec<usize>>,
@@ -343,14 +360,26 @@ pub struct GptOssSession {
 impl GptOssSession {
     pub fn new(config: &GptOssConfig, max_positions: usize) -> Self {
         let width = config.attention_kv_heads * config.attention_key_length;
-        let k_cache = (0..config.block_count)
-            .map(|_| vec![0.0; max_positions * width])
+        let layer_slots = (0..config.block_count)
+            .map(|layer| {
+                if config.head_is_sliding_window(layer) {
+                    max_positions.min(config.sliding_window)
+                } else {
+                    max_positions
+                }
+            })
+            .collect::<Vec<_>>();
+        let k_cache = layer_slots
+            .iter()
+            .map(|slots| vec![0.0; slots * width])
             .collect();
-        let v_cache = (0..config.block_count)
-            .map(|_| vec![0.0; max_positions * width])
+        let v_cache = layer_slots
+            .iter()
+            .map(|slots| vec![0.0; slots * width])
             .collect();
         Self {
             position: 0,
+            layer_slots,
             record_routing: false,
             routing_log: Vec::new(),
             previous_routing: Vec::new(),
@@ -376,6 +405,8 @@ impl GptOssModel {
             config,
             rope,
             expert_backend: ExpertBackend::Mmap,
+            #[cfg(feature = "gpu")]
+            gpu_head: std::sync::Mutex::new(None),
         };
         model.validate_required_tensors()?;
         Ok(model)
@@ -403,9 +434,48 @@ impl GptOssModel {
             config,
             rope,
             expert_backend: ExpertBackend::Streaming(streaming),
+            #[cfg(feature = "gpu")]
+            gpu_head: std::sync::Mutex::new(None),
         };
         model.validate_required_tensors()?;
         Ok(model)
+    }
+
+    /// Upload the dense output head to a persistent GPU buffer. Exactness note: the same
+    /// original quantized weights execute; only the arithmetic unit and summation order change,
+    /// within the kernel-ordering noise already characterized against llama.cpp.
+    #[cfg(feature = "gpu")]
+    pub fn enable_gpu_output_head(&self) -> Result<()> {
+        let ctx = moeflux_vulkan::compute::VulkanContext::create()?;
+        let (file, tensor) = self.tensor_entry("output.weight")?;
+        let rows = tensor.dimensions[1] as usize;
+        let input_len = tensor.dimensions[0] as usize;
+        let quant = match tensor.quant_type {
+            QuantType::Q8_0 => moeflux_vulkan::compute::QuantKind::Q8_0,
+            QuantType::Mxfp4 => moeflux_vulkan::compute::QuantKind::Mxfp4,
+            other => {
+                return Err(MoefluxError::Unsupported(format!(
+                    "gpu output head does not support {other} yet"
+                )))
+            }
+        };
+        let bytes = file.tensor_bytes(tensor)?;
+        let matvec =
+            moeflux_vulkan::compute::PersistentMatvec::upload(&ctx, quant, bytes, rows, input_len)?;
+        let mut slot = self
+            .gpu_head
+            .lock()
+            .map_err(|_| MoefluxError::Backend("gpu head mutex poisoned".into()))?;
+        *slot = Some(GpuOutputHead { ctx, matvec });
+        Ok(())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub fn has_gpu_output_head(&self) -> bool {
+        self.gpu_head
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
     }
 
     pub fn expert_cache_metrics(&self) -> Option<CacheMetrics> {
@@ -670,6 +740,19 @@ pub fn forward_token(
     }
 
     let final_norm = model.rms_norm(&x, "output_norm.weight")?;
+    #[cfg(feature = "gpu")]
+    let logits = {
+        let gpu_result = model.gpu_head.lock().ok().and_then(|slot| {
+            slot.as_ref()
+                .map(|head| head.matvec.run(&head.ctx, &final_norm))
+        });
+        match gpu_result {
+            Some(Ok(logits)) => logits,
+            Some(Err(error)) => return Err(error),
+            None => model.matvec("output.weight", &final_norm)?,
+        }
+    };
+    #[cfg(not(feature = "gpu"))]
     let logits = model.matvec("output.weight", &final_norm)?;
     std::mem::swap(&mut session.previous_routing, &mut session.current_routing);
     session.current_routing.clear();
@@ -696,7 +779,8 @@ fn write_kv(
     v: &[f32],
 ) {
     let width = cfg.kv_width();
-    let dst = pos * width;
+    let slots = session.layer_slots[layer];
+    let dst = (pos % slots) * width;
     session.k_cache[layer][dst..dst + width].copy_from_slice(k);
     session.v_cache[layer][dst..dst + width].copy_from_slice(v);
 }
@@ -734,8 +818,9 @@ fn attention(
         let kv_head = head / group;
         let qhead = &q[head * head_dim..(head + 1) * head_dim];
         let mut max = sinks[head];
+        let slots = session.layer_slots[layer];
         for p in first..=pos {
-            let koff = p * kv_width + kv_head * head_dim;
+            let koff = (p % slots) * kv_width + kv_head * head_dim;
             let key = &session.k_cache[layer][koff..koff + head_dim];
             let score = dot_f32_local(qhead, key) * scale;
             scores[p - first] = score;
@@ -752,7 +837,7 @@ fn attention(
         out.fill(0.0);
         for p in first..=pos {
             let weight = scores[p - first] * inv_sum;
-            let voff = p * kv_width + kv_head * head_dim;
+            let voff = (p % slots) * kv_width + kv_head * head_dim;
             let value = &session.v_cache[layer][voff..voff + head_dim];
             for (dst, value) in out.iter_mut().zip(value.iter()) {
                 *dst += weight * value;

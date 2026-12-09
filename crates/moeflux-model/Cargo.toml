@@ -11,5 +11,10 @@ moeflux-cache = { path = "../moeflux-cache" }
 moeflux-core = { path = "../moeflux-core" }
 moeflux-format = { path = "../moeflux-format" }
 moeflux-kernels = { path = "../moeflux-kernels" }
+moeflux-vulkan = { path = "../moeflux-vulkan", optional = true }
 serde.workspace = true
 rayon.workspace = true
+
+[features]
+default = []
+gpu = ["dep:moeflux-vulkan"]

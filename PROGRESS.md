@@ -54,3 +54,10 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - Router-prediction prefetch (`hint_layer_experts` + async worker pool in StreamingExpertStore): previous-token routing predicts next-layer experts for background cache warming only; executed experts always the actually selected ones (exact mode preserved). Fixed worker-shutdown deadlock found in validation.
 - Validation on 20B streaming, 2048 MiB cache: generated tokens bit-identical to pre-prefetch runs; use-time misses 0; decode 4.2 tok/s vs 3.59 (no hints) vs 1.93 (small cache) on this VM. Peak RSS reported in generate-smoke (4.24 GB for that run) as first honest memory accounting.
 - Caveat: VM page cache still masks real disk behavior; prediction benefit must be re-measured on target hardware with real NVMe and cache pressure.
+
+
+## 2026-12-09 (5) — P3: GPU output head integrated; ring-buffer KV cache
+
+- `--gpu-head` in generate-smoke: output.weight (615MB Q8) uploaded once into a persistent Vulkan buffer (`PersistentMatvec`), per-token input upload + logit readback. Greedy tokens match CPU baseline exactly on lavapipe (`benchmarks/results/2026-12-09-p3-gpu-output-head-parity.json`). lavapipe is slower than CPU AVX2 as expected for software emulation; the win is architectural — on Polaris the head stops re-streaming 615MB/token and runs on GPU bandwidth instead of RAM.
+- Ring-buffer KV cache: sliding-window layers allocate only `sliding_window` positions with modular indexing (exactness preserved by construction — window never exceeds slots; full-attention layers unchanged). 120B KV at 4096 positions drops ~604MB -> ~311MB; larger contexts save more.
+- Validation: 8-token greedy continuation bit-identical pre/post ring change. Wrap-past-128 long generation check in progress.

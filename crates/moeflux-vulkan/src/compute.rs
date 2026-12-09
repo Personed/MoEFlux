@@ -244,6 +244,7 @@ impl VulkanContext {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct GpuBuffer {
     pub buffer: vk::Buffer,
     pub memory: vk::DeviceMemory,
@@ -462,6 +463,153 @@ fn bytemuck_words(spirv: &[u8]) -> Result<Vec<u32>> {
 
 fn f32_slice_as_bytes(input: &[f32]) -> Vec<u8> {
     input.iter().flat_map(|value| value.to_le_bytes()).collect()
+}
+
+/// Persistent quantized matvec: weights uploaded once and reused across calls.
+/// This is the residency primitive for dense weights (output head, attention) that
+/// must not re-stream from disk every token on memory-constrained targets.
+pub struct PersistentMatvec {
+    inner: QuantMatvec,
+    weights_gpu: GpuBuffer,
+    descriptor_set: vk::DescriptorSet,
+    rows: usize,
+    input_len: usize,
+}
+
+impl PersistentMatvec {
+    pub fn upload(
+        ctx: &VulkanContext,
+        quant: QuantKind,
+        packed_weights: &[u8],
+        rows: usize,
+        input_len: usize,
+    ) -> Result<Self> {
+        let inner = match quant {
+            QuantKind::Mxfp4 => QuantMatvec::new_mxfp4(ctx)?,
+            QuantKind::Q8_0 => QuantMatvec::new_q8_0(ctx)?,
+        };
+        let row_stride = input_len / 32 * inner.block_bytes;
+        if packed_weights.len() != row_stride * rows {
+            return Err(MoefluxError::InvalidInput(format!(
+                "persistent weights length {} does not match rows {rows} x stride {row_stride}",
+                packed_weights.len()
+            )));
+        }
+        let weights_gpu = ctx.upload_buffer(packed_weights, vk::BufferUsageFlags::empty())?;
+        let layouts = [inner.descriptor_layout];
+        let alloc_info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(inner.descriptor_pool)
+            .set_layouts(&layouts);
+        let descriptor_set =
+            unsafe { ctx.device.allocate_descriptor_sets(&alloc_info) }.map_err(|error| {
+                MoefluxError::Backend(format!("descriptor alloc failed: {error:?}"))
+            })?[0];
+        Ok(Self {
+            inner,
+            weights_gpu,
+            descriptor_set,
+            rows,
+            input_len,
+        })
+    }
+
+    /// Execute one matvec against the resident weights. Input upload and output
+    /// readback happen per call; weights never move.
+    pub fn run(&self, ctx: &VulkanContext, input: &[f32]) -> Result<Vec<f32>> {
+        if input.len() != self.input_len {
+            return Err(MoefluxError::InvalidInput(format!(
+                "input length {} does not match resident matvec width {}",
+                input.len(),
+                self.input_len
+            )));
+        }
+        let input_bytes = f32_slice_as_bytes(input);
+        let input_gpu = ctx.upload_buffer(&input_bytes, vk::BufferUsageFlags::empty())?;
+        let output_gpu = ctx.create_buffer((self.rows * 4).max(4) as u64)?;
+        let buffer_infos = [
+            [vk::DescriptorBufferInfo::default()
+                .buffer(self.weights_gpu.buffer)
+                .offset(0)
+                .range(self.weights_gpu.size)],
+            [vk::DescriptorBufferInfo::default()
+                .buffer(input_gpu.buffer)
+                .offset(0)
+                .range(input_gpu.size)],
+            [vk::DescriptorBufferInfo::default()
+                .buffer(output_gpu.buffer)
+                .offset(0)
+                .range(output_gpu.size)],
+        ];
+        let writes = buffer_infos
+            .iter()
+            .enumerate()
+            .map(|(binding, infos)| {
+                vk::WriteDescriptorSet::default()
+                    .dst_set(self.descriptor_set)
+                    .dst_binding(binding as u32)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(infos)
+            })
+            .collect::<Vec<_>>();
+        unsafe { ctx.device.update_descriptor_sets(&writes, &[]) };
+        let push = [
+            self.rows as u32,
+            self.input_len as u32,
+            (self.input_len / 32 * self.inner.block_bytes) as u32,
+            0_u32,
+        ];
+        let push_bytes = push
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>();
+        ctx.run_compute(|command_buffer| unsafe {
+            ctx.device.cmd_bind_pipeline(
+                command_buffer,
+                vk::PipelineBindPoint::COMPUTE,
+                self.inner.pipeline,
+            );
+            ctx.device.cmd_bind_descriptor_sets(
+                command_buffer,
+                vk::PipelineBindPoint::COMPUTE,
+                self.inner.pipeline_layout,
+                0,
+                &[self.descriptor_set],
+                &[],
+            );
+            ctx.device.cmd_push_constants(
+                command_buffer,
+                self.inner.pipeline_layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                &push_bytes,
+            );
+            ctx.device
+                .cmd_dispatch(command_buffer, self.rows.div_ceil(64) as u32, 1, 1);
+        })?;
+        let output_bytes = ctx.read_buffer(&output_gpu, self.rows * 4)?;
+        let output = output_bytes
+            .chunks_exact(4)
+            .map(|chunk| f32::from_le_bytes(chunk.try_into().expect("4-byte chunk")))
+            .collect();
+        ctx.free_buffer(input_gpu);
+        ctx.free_buffer(output_gpu);
+        Ok(output)
+    }
+
+    pub fn destroy(&self, ctx: &VulkanContext) {
+        ctx.free_buffer(GpuBuffer {
+            buffer: self.weights_gpu.buffer,
+            memory: self.weights_gpu.memory,
+            size: self.weights_gpu.size,
+        });
+        self.inner.destroy(ctx);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QuantKind {
+    Mxfp4,
+    Q8_0,
 }
 
 #[cfg(test)]
