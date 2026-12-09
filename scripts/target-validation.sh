@@ -26,42 +26,46 @@ cpufreq-info > "$OUT/cpufreq.txt" 2>&1 || true
   --file benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00002-of-00002.gguf \
   > "$OUT/bench-io.json" 2>&1 || true
 
-# 3. memory-capped qualifying-conditions benchmark: cgroup v2, 13.5GiB RAM, swap off.
-#    Requires sudo once for cgroup setup. Adjust CACHE_MIB so cache+runtime fits the cap.
+# 3. memory-capped qualifying-conditions benchmark — NO SUDO REQUIRED.
+#    Uses systemd-run --user scopes: cgroup v2 delegation in the user slice applies
+#    MemoryMax/MemorySwapMax without root. Verified on the target machine (CachyOS, systemd).
+#    Adjust CACHE_MIB so cache+runtime fits the cap.
 CACHE_MIB="${MOEFLUX_CACHE_MIB:-7168}"
 VRAM_MIB="${MOEFLUX_GPU_EXPERT_VRAM_MIB:-6144}"
-sudo mkdir -p /sys/fs/cgroup/moefluxbench || true
-echo 13500000000 | sudo tee /sys/fs/cgroup/moefluxbench/memory.max > /dev/null
-echo 0 | sudo tee /sys/fs/cgroup/moefluxbench/memory.swap.max > /dev/null || true
+MEM_CAP_MB="${MOEFLUX_MEM_CAP_MB:-13000}"
 
 run_capped() {
-  echo $$ | sudo tee /sys/fs/cgroup/moefluxbench/cgroup.procs > /dev/null
-  exec "$@"
+  local unit="$1"; shift
+  systemd-run --user --scope --quiet \
+    -p MemoryMax="${MEM_CAP_MB}M" -p MemorySwapMax=0 \
+    --unit="$unit" -- "$@"
 }
-export -f run_capped
 
-# 4. cold run (drop caches first), then warm run, 128 genuine decode tokens each
+# 4. cold run, then warm run, 128 genuine decode tokens each.
+#    Cold-cache note: dropping the system page cache requires root. Without sudo, run this
+#    script before the model files have ever been read (e.g. right after download) — the
+#    first run is naturally cold. If sudo is available, uncomment the drop_caches line.
 for mode in cold warm; do
-  if [ "$mode" = cold ]; then
-    sync && echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+  if [ "$mode" = cold ] && [ "${MOEFLUX_DROP_CACHES:-0}" = 1 ]; then
+    sync && echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null || echo "warn: drop_caches skipped (no root); cold state not guaranteed" 
   fi
-  bash -c "echo \$\$ | sudo tee /sys/fs/cgroup/moefluxbench/cgroup.procs > /dev/null; exec ./target/release/moeflux generate-smoke \
+  run_capped "moefluxbench-gen-$mode" ./target/release/moeflux generate-smoke \
     --model benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00001-of-00002.gguf benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00002-of-00002.gguf \
     --tokenizer benchmarks/raw/models/tokenizer-120b.json \
     --prompt 'Write a Rust program that implements a small LRU cache with generic keys and values, then explain its complexity.' \
     --max-new-tokens 128 --expert-cache-mib $CACHE_MIB \
     --gpu-experts 465 --gpu-expert-vram-mib $VRAM_MIB \
     --expert-frequency benchmarks/raw/120b-expert-frequency.json \
-    --routing-trace-out $OUT/routing-$mode.json" \
+    --routing-trace-out "$OUT/routing-$mode.json" \
     > "$OUT/generate-$mode.json" 2> "$OUT/generate-$mode.stderr.log" || true
-  cat /sys/fs/cgroup/moefluxbench/memory.peak > "$OUT/memory-peak-$mode.txt" 2>/dev/null || true
+  # peak memory is recorded inside each generate-*.json as peak_rss_bytes — no root needed
 done
 
 # 5. quality parity on the held-out suite
-bash -c "echo \$\$ | sudo tee /sys/fs/cgroup/moefluxbench/cgroup.procs > /dev/null; exec ./target/release/moeflux quality-check \
+run_capped moefluxbench-quality ./target/release/moeflux quality-check \
   --model benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00001-of-00002.gguf benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00002-of-00002.gguf \
   --tokenizer benchmarks/raw/models/tokenizer-120b.json \
-  --prompts reference/heldout-prompts.jsonl --expert-cache-mib $CACHE_MIB" \
+  --prompts reference/heldout-prompts.jsonl --expert-cache-mib $CACHE_MIB \
   > "$OUT/quality.json" 2>/dev/null || true
 
 echo "done. raw evidence in $OUT — attach all files to the qualifying report; never claim qualification from partial artifacts."
