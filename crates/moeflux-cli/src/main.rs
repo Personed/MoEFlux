@@ -200,6 +200,7 @@ struct GenerateSmokeReport {
     gpu_output_head: bool,
     gpu_experts_pinned: usize,
     gpu_expert_vram_bytes: u64,
+    phase_seconds: Option<serde_json::Value>,
     memory_budget: serde_json::Value,
     peak_rss_bytes: Option<u64>,
     caveat: &'static str,
@@ -384,6 +385,7 @@ fn generate_smoke(
         )));
     }
 
+    moeflux_model::gpt_oss::profile_reset();
     let mut session = model.new_session(max_positions);
     session.record_routing = true;
     let prefill_start = Instant::now();
@@ -526,6 +528,18 @@ fn generate_smoke(
         gpu_output_head: gpu_head && model.has_gpu_output_head(),
         gpu_experts_pinned,
         gpu_expert_vram_bytes,
+        phase_seconds: {
+            let [attn, fetch, moe_total, head, prefetch] =
+                moeflux_model::gpt_oss::profile_snapshot();
+            Some(serde_json::json!({
+                "attention": attn as f64 / 1e9,
+                "moe_expert_weight_access_blocking": fetch as f64 / 1e9,
+                "moe_parallel_prefetch_wall": prefetch as f64 / 1e9,
+                "moe_total": moe_total as f64 / 1e9,
+                "output_head": head as f64 / 1e9,
+                "note": "decode-path wall time by phase; moe_total includes fetch+compute+swiglu; attention excludes qkv projections"
+            }))
+        },
         memory_budget: memory_budget_report(
             &model.config,
             max_positions,

@@ -817,7 +817,9 @@ impl GptOssModel {
         match &self.expert_backend {
             ExpertBackend::Mmap => expert_matvec(file, tensor, expert, input),
             ExpertBackend::Streaming(store) => {
+                let fetch_start = std::time::Instant::now();
                 let (lease, bytes) = store.expert_matrix(file_index, tensor, expert)?;
+                profile_add(&PROFILE_MOE_FETCH_NANOS, fetch_start);
                 let output = expert_matvec_packed(tensor, &bytes, input);
                 drop(lease);
                 output
@@ -991,6 +993,49 @@ fn moe_batched(model: &GptOssModel, layer: usize, inputs: &[Vec<f32>]) -> Result
     Ok((outputs, selected_per_pos))
 }
 
+/// Coarse wall-clock phase profiler for critical-path analysis (P6.1).
+/// Nanosecond accumulators, reset per run by the CLI. Approximate: the parallel
+/// prefetch inside moe overlaps disk and compute by design, so moe_fetch counts
+/// blocking time in the expert-weight access path only.
+pub static PROFILE_ATTENTION_NANOS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROFILE_MOE_FETCH_NANOS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROFILE_MOE_TOTAL_NANOS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROFILE_HEAD_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static PROFILE_PREFETCH_NANOS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+pub fn profile_reset() {
+    for counter in [
+        &PROFILE_ATTENTION_NANOS,
+        &PROFILE_MOE_FETCH_NANOS,
+        &PROFILE_MOE_TOTAL_NANOS,
+        &PROFILE_HEAD_NANOS,
+        &PROFILE_PREFETCH_NANOS,
+    ] {
+        counter.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn profile_snapshot() -> [u64; 5] {
+    [
+        PROFILE_ATTENTION_NANOS.load(std::sync::atomic::Ordering::Relaxed),
+        PROFILE_MOE_FETCH_NANOS.load(std::sync::atomic::Ordering::Relaxed),
+        PROFILE_MOE_TOTAL_NANOS.load(std::sync::atomic::Ordering::Relaxed),
+        PROFILE_HEAD_NANOS.load(std::sync::atomic::Ordering::Relaxed),
+        PROFILE_PREFETCH_NANOS.load(std::sync::atomic::Ordering::Relaxed),
+    ]
+}
+
+fn profile_add(counter: &std::sync::atomic::AtomicU64, start: std::time::Instant) {
+    counter.fetch_add(
+        start.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 pub fn forward_token(
     model: &GptOssModel,
     session: &mut GptOssSession,
@@ -1060,6 +1105,7 @@ pub fn forward_token(
         );
 
         write_kv(session, layer, pos, cfg, &k, &v);
+        let attn_phase_start = std::time::Instant::now();
         let sinks = model.vector_row(&format!("{prefix}.attn_sinks.weight"), 0)?;
         let attn_out = attention(model, session, layer, pos, &q, &sinks)?;
         let projected = model.matvec(&format!("{prefix}.attn_output.weight"), &attn_out)?;
@@ -1072,9 +1118,12 @@ pub fn forward_token(
             *dst = a + b;
         }
 
+        profile_add(&PROFILE_ATTENTION_NANOS, attn_phase_start);
         let residual = x.clone();
         let ffn_input = model.rms_norm(&x, &format!("{prefix}.post_attention_norm.weight"))?;
+        let moe_start = std::time::Instant::now();
         let (moe_out, experts) = moe(model, layer, &ffn_input)?;
+        profile_add(&PROFILE_MOE_TOTAL_NANOS, moe_start);
         let next_layer = layer + 1;
         if next_layer < cfg.block_count {
             if let Some(predicted) = session.previous_routing.get(next_layer) {
@@ -1093,6 +1142,7 @@ pub fn forward_token(
     }
 
     let final_norm = model.rms_norm(&x, "output_norm.weight")?;
+    let head_start = std::time::Instant::now();
     #[cfg(feature = "gpu")]
     let logits = {
         let gpu_result = model.gpu_head.lock().ok().and_then(|slot| {
@@ -1107,6 +1157,7 @@ pub fn forward_token(
     };
     #[cfg(not(feature = "gpu"))]
     let logits = model.matvec("output.weight", &final_norm)?;
+    profile_add(&PROFILE_HEAD_NANOS, head_start);
     std::mem::swap(&mut session.previous_routing, &mut session.current_routing);
     session.current_routing.clear();
     session.position += 1;
@@ -1358,7 +1409,9 @@ fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<(Vec<f32>, Ve
         .iter()
         .map(|(expert, _)| *expert)
         .collect::<Vec<_>>();
+    let prefetch_start = std::time::Instant::now();
     model.prefetch_experts(layer, &selected_experts);
+    profile_add(&PROFILE_PREFETCH_NANOS, prefetch_start);
 
     let mut output = vec![0.0_f32; cfg.embedding_length];
     for (expert, logit) in selected {
