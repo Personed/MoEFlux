@@ -11,7 +11,6 @@
 //! This is a correctness-first implementation: decode is synchronous, no prefetch yet.
 
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -21,6 +20,30 @@ use moeflux_format::gguf::GgufFile;
 
 use moeflux_kernels::q4k::{dequantize_row_q4k, q4k_matvec_par};
 use moeflux_kernels::q6k::q6k_matvec_par;
+
+#[cfg(unix)]
+fn read_exact_at_pos(file: &File, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, bytes, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at_pos(file: &File, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
+    // Windows lacks partial positional reads; emulate with a mutex-free seek+read clone.
+    // Correctness-first path: duplicate the handle and seek-read into place.
+    use std::os::windows::io::AsHandle;
+    let mut cloned = file.try_clone()?;
+    use std::io::{Read, Seek, SeekFrom};
+    cloned.seek(SeekFrom::Start(offset))?;
+    cloned.read_exact(bytes)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_exact_at_pos(file: &File, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut cloned = file.try_clone()?;
+    cloned.seek(SeekFrom::Start(offset))?;
+    cloned.read_exact(bytes)
+}
 
 #[derive(Clone, Debug)]
 pub struct Qwen3MoeConfig {
@@ -198,8 +221,7 @@ impl Qwen3MoeModel {
                 .tensor(name)
                 .ok_or_else(|| MoefluxError::InvalidFormat(format!("missing tensor {name}")))?;
             let mut bytes = vec![0u8; tensor.byte_len as usize];
-            file.read_exact_at(&mut bytes, tensor.data_offset)
-                .map_err(MoefluxError::Io)?;
+            read_exact_at_pos(&file, &mut bytes, tensor.data_offset).map_err(MoefluxError::Io)?;
             let kind = match tensor.quant_type {
                 QuantType::Q4_K => 0u8,
                 QuantType::Q6_K => 1u8,
@@ -325,9 +347,12 @@ impl Qwen3MoeModel {
         }
         let span = self.expert_spans[layer as usize][component as usize];
         let mut bytes = vec![0u8; span.bytes as usize];
-        self.file
-            .read_exact_at(&mut bytes, span.offset + expert as u64 * span.bytes)
-            .map_err(MoefluxError::Io)?;
+        read_exact_at_pos(
+            &self.file,
+            &mut bytes,
+            span.offset + expert as u64 * span.bytes,
+        )
+        .map_err(MoefluxError::Io)?;
         let arc: Arc<[u8]> = Arc::from(bytes);
         self.cache.insert(key, arc.clone())?;
         Ok(arc)

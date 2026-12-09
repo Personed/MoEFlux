@@ -23,3 +23,5 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo run -q -p moeflux-cli -- kernel-selftest
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: cargo check --workspace --target x86_64-pc-windows-msvc
