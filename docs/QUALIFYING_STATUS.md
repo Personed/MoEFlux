@@ -20,7 +20,7 @@ This document maps the current evidence against `docs/BENCHMARK.md` requirements
 - Sustained >=2048-token run (256/384-token runs done; longer blocked on time budget, no technical blocker)
 - HumanEval/GSM8K task-score harness (logit-level parity done instead; task harness not built)
 - llama.cpp Vulkan baseline comparison on target (blocked: no GPU)
-- KL/PPL numeric thresholds vs pinned reference (top-k agreement measured; KL not computed — harness extension needed)
+- KL numeric harness NOW BUILT and measured: mean approx-KL 0.021 nats over top-64 truncated support, argmax 4/4 — see benchmarks/results/2026-12-09-p5-kl-parity-harness.json. Teacher-forced multi-token PPL still pending.
 
 ## Experimental (non-qualifying) modes
 
