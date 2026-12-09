@@ -103,6 +103,19 @@ enum Command {
         #[arg(long, required = true, num_args = 1..)]
         model: Vec<PathBuf>,
     },
+    /// Decode a short continuation with the Qwen3MoE adapter (P8.5 correctness slice).
+    QwenSmoke {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long)]
+        tokenizer: PathBuf,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long, default_value_t = 16)]
+        max_new_tokens: usize,
+        #[arg(long, default_value_t = 4096)]
+        expert_cache_mib: usize,
+    },
     /// Run deterministic scalar/SIMD MXFP4 numerical self-tests and a small synthetic timing probe.
     KernelSelftest,
     /// Serve a minimal local HTTP JSON API (127.0.0.1) for single-session generation.
@@ -211,6 +224,19 @@ fn run() -> Result<()> {
             experimental_topk,
         )?,
         Command::Verify { model } => verify_models(&model)?,
+        Command::QwenSmoke {
+            model,
+            tokenizer,
+            prompt,
+            max_new_tokens,
+            expert_cache_mib,
+        } => qwen_smoke(
+            &model,
+            &tokenizer,
+            &prompt,
+            max_new_tokens,
+            expert_cache_mib,
+        )?,
         Command::KernelSelftest => kernel_selftest()?,
         Command::Serve {
             model,
@@ -1401,5 +1427,61 @@ fn generate_stream(
     stream
         .write_all(b"data: {\"done\":true}\n\n")
         .map_err(|error| MoefluxError::Backend(format!("sse final write failed: {error}")))?;
+    Ok(())
+}
+
+fn qwen_smoke(
+    model_path: &std::path::Path,
+    tokenizer_path: &std::path::Path,
+    prompt: &str,
+    max_new_tokens: usize,
+    expert_cache_mib: usize,
+) -> Result<()> {
+    use moeflux_model::qwen3moe::Qwen3MoeModel;
+    let start = std::time::Instant::now();
+    let model = Qwen3MoeModel::open(model_path.to_path_buf(), expert_cache_mib * 1024 * 1024)?;
+    let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path)
+        .map_err(|error| MoefluxError::InvalidInput(format!("tokenizer load failed: {error}")))?;
+    let tokens = tokenizer
+        .encode(prompt, false)
+        .map_err(|error| MoefluxError::InvalidInput(format!("encode failed: {error}")))?
+        .get_ids()
+        .to_vec();
+    let mut session = model.new_session();
+    let mut logits = Vec::new();
+    for (position, token) in tokens.iter().enumerate() {
+        logits = model.forward(&mut session, *token, position)?;
+    }
+    let prefill_seconds = start.elapsed().as_secs_f64();
+    let mut generated = Vec::new();
+    let decode_start = std::time::Instant::now();
+    for step in 0..max_new_tokens {
+        let next = argmax(&logits)?;
+        if Some(next) == model.config.eos_token_id {
+            break;
+        }
+        generated.push(next);
+        let position = tokens.len() + step;
+        logits = model.forward(&mut session, next, position)?;
+    }
+    let decode_seconds = decode_start.elapsed().as_secs_f64();
+    let text = tokenizer
+        .decode(&generated, true)
+        .map_err(|error| MoefluxError::InvalidInput(format!("decode failed: {error}")))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "result_type": "qwen3moe_smoke",
+            "implementation": "moeflux",
+            "prompt_tokens": tokens.len(),
+            "generated_tokens": generated,
+            "generated_text": text,
+            "prefill_seconds": prefill_seconds,
+            "decode_seconds": decode_seconds,
+            "decode_tokens_per_second": if decode_seconds > 0.0 { generated.len() as f64 / decode_seconds } else { 0.0 },
+        }))
+        .map_err(|error| MoefluxError::Backend(format!("json encode failed: {error}")))?
+    );
     Ok(())
 }

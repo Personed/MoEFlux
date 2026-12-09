@@ -8,3 +8,4 @@ rust-version.workspace = true
 
 [dependencies]
 moeflux-core = { path = "../moeflux-core" }
+rayon = "1"

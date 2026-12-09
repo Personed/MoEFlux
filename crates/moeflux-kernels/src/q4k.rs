@@ -81,6 +81,27 @@ pub fn dequantize_row_q4k(blocks: &[u8], out: &mut [f32]) {
     }
 }
 
+/// Row-parallel fused Q4_K matvec (rayon). Numerically identical to the scalar path per row.
+pub fn q4k_matvec_par(matrix: &[u8], rows: usize, cols: usize, input: &[f32], output: &mut [f32]) {
+    use rayon::prelude::*;
+    assert_eq!(input.len(), cols);
+    assert_eq!(output.len(), rows);
+    assert_eq!(cols % QK_K, 0);
+    let row_bytes = cols / QK_K * Q4K_BLOCK_BYTES;
+    assert_eq!(matrix.len(), rows * row_bytes);
+    output.par_iter_mut().enumerate().for_each(|(row, slot)| {
+        let mut one = [0f32; 1];
+        q4k_matvec(
+            &matrix[row * row_bytes..(row + 1) * row_bytes],
+            1,
+            cols,
+            input,
+            &mut one,
+        );
+        *slot = one[0];
+    });
+}
+
 /// Fused scalar Q4_K matvec: `matrix` is `rows` rows of `cols` quantized values, row-major.
 pub fn q4k_matvec(matrix: &[u8], rows: usize, cols: usize, input: &[f32], output: &mut [f32]) {
     assert_eq!(input.len(), cols);
