@@ -1,0 +1,15 @@
+/target/
+/models/
+/weights/
+/benchmarks/raw/
+*.gguf
+*.safetensors
+*.mfx
+*.mfx.tmp
+*.bin
+*.pt
+*.pth
+.env
+.env.*
+__pycache__/
+*.pyc

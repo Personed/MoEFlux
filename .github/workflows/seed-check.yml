@@ -1,0 +1,26 @@
+name: Research tooling checks
+on: [push, pull_request]
+jobs:
+  seed-tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - run: python3 scripts/budget.py --json
+      - run: python3 -m json.tool benchmarks/run-template.json > /dev/null
+  rust-if-implemented:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check actual Rust workspace if present
+        run: |
+          if test -f Cargo.toml; then
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo test --workspace
+          else
+            echo 'Rust workspace not implemented; seed checks are not runtime validation.'
+          fi

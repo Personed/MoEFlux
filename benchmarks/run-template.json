@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "run_id": "UNMEASURED",
+  "timestamp_utc": null,
+  "result_type": "planned",
+  "commit": null,
+  "baseline_commit": null,
+  "model": {"repo": null, "revision": null, "shards": [], "total_parameters": null, "active_parameters": null, "quant": null, "mode": "exact", "template_hash": null, "tokenizer_hash": null},
+  "hardware": {"cpu": null, "gpu": null, "gpu_device_id": null, "driver": null, "os": null, "physical_ram_mib": null, "physical_vram_mib": null, "ssd": null, "pcie_link": null},
+  "workload": {"prompt_set_hash": null, "prompt_tokens": 1024, "max_new_tokens": 256, "context_capacity": 4096, "sessions": 1, "seed": null, "sampling": null, "cache_state": "unknown", "reasoning_effort": null},
+  "performance": {"prefill_seconds": null, "decode_seconds": null, "accepted_generated_tokens": null, "visible_tokens": null, "draft_tokens": null, "decode_tps": null, "ttft_ms": null, "p50_intertoken_ms": null, "p95_intertoken_ms": null, "disk_read_bytes": null, "pcie_upload_bytes": null, "expert_demand_bytes": null, "disk_avoided_bytes": null, "host_peak_mib": null, "device_peak_mib": null, "swap_delta_bytes": null},
+  "quality": {"baseline_model_fingerprint": null, "kl_nats": null, "relative_ppl_delta": null, "next_token_agreement": null, "task_scores": null},
+  "command": null,
+  "raw_artifacts": [],
+  "limitations": ["Template only; no measured inference"]
+}

@@ -1,0 +1,28 @@
+# Proposed profile; not measured hardware.
+[hardware]
+cpu = "AMD Ryzen 5 4600G"
+gpu = "AMD Radeon RX 580 8 GiB"
+physical_ram_mib = 16384
+physical_vram_mib = 8192
+storage = "local SSD; measure actual interface and throughput"
+os = "Linux x86_64 (Fedora/RADV preferred)"
+
+[budget]
+workload_host_mib = 12288
+workload_device_mib = 6656
+allow_swap = false
+
+[benchmark]
+context_capacity = 4096
+prompt_tokens = 1024
+generated_tokens = 256
+warm_trials = 5
+cold_trials = 3
+sustained_tokens = 2048
+concurrent_sessions = 1
+target_accepted_decode_tps = 40.0
+
+[model]
+repo = "bartowski/kldzj_gpt-oss-120b-heretic-v2-GGUF"
+quant = "MXFP4_MOE"
+revision = "UNRESOLVED"

@@ -1,0 +1,12 @@
+{
+  "result_type": "analytical_not_benchmark",
+  "active_expert_bytes_per_forward": 1904365234.375,
+  "expert_store_bytes": 60939687500.0,
+  "expert_weight_traffic_gb_s": 76.174609375,
+  "disk_budget_bytes_per_accepted_token": 75000000.0,
+  "minimum_disk_avoidance_fraction": 0.9606167983713405,
+  "optimistic_uniform_cache_fraction": 0.28191593834477735,
+  "nominal_total_weight_gb_same_bits": 62.0659375,
+  "target_ms_per_accepted_token": 25.0,
+  "assumptions": "MLP uniformly quantized and routed; one target forward per accepted token; excludes dense traffic, amplification, compute and dependency latency. Avoidance can come from cache/reuse/verified amortization. Uniform cache is illustrative, not predicted hit rate."
+}

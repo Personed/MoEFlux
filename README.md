@@ -1,4 +1,4 @@
-# MoeFlux
+# MoEFlux
 
 Rust-first research runtime for local, memory-constrained mixture-of-experts inference.
 
@@ -29,10 +29,15 @@ The GPU is optional for correctness but primary for performance. Rust owns the s
 
 Primary target: `bartowski/kldzj_gpt-oss-120b-heretic-v2-GGUF` MXFP4_MOE (listed 63.39 GB decimal). Bring-up: `bartowski/p-e-w_gpt-oss-20b-heretic-GGUF` MXFP4_MOE (listed 12.11 GB). Cross-family experiment: `lhca521/Qwen3.6-35B-A3B-Abliterated-Heretic-GGUF` Q4_K_M. Original model checkpoints provide scientific controls; altered model variants are research fixtures, not a reason to optimize refusal behavior. See [MODELS.md](docs/MODELS.md).
 
-## Publish
+## Development checkout
 
-From this directory with Git and GitHub CLI installed, authenticate (`gh auth login`) and execute `bash scripts/publish.sh private` (or `public` if you explicitly want a public repo). This creates `Personed/MoeFlux` only if it does not exist; it will not overwrite an existing repo. Alternatively use `git init -b main`, commit, and `gh repo create Personed/MoeFlux --private --source=. --remote=origin --push`.
+```bash
+git clone https://github.com/Personed/MoEFlux.git
+cd MoEFlux
+python3 -m unittest discover -s scripts -p 'test_*.py'
+python3 scripts/budget.py
+```
 
-Optional: after successful creation, run `bash scripts/seed-issues.sh` to create ten phase tracking issues. The detailed backlog is already in `docs/ROADMAP.md`. If creation fails after the initial local commit, use `gh repo create` from that directory after fixing the reported issue; do not delete `.git` or overwrite a remote.
+The repository is already initialized. Use the phase tracking issues and [DEVIN_GOAL.md](DEVIN_GOAL.md) to start development. The historical publishing script is for an unpublished local seed only; do not run it against this repository.
 
 No model weights, datasets with redistribution restrictions, credentials or local traces are included. Provisional project license: MIT for the original seed code and documentation (see LICENSE; the repository owner may choose another license before publication). Third-party components and model weights retain their own terms; verify compatibility and preserve notices.
