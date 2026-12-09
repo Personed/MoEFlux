@@ -1406,12 +1406,12 @@ pub fn forward_batch_prefill(
                         cfg.attention_kv_heads,
                         cfg.attention_key_length,
                     );
-                    Ok((i, q, k, v, Vec::new()))
+                    Ok((i, q, k, v))
                 },
             )
             .collect::<Result<Vec<_>>>()?;
         let mut qs = vec![Vec::new(); n];
-        for (i, q, k, v, _) in projected_inputs {
+        for (i, q, k, v) in projected_inputs {
             let pos = base + i;
             write_kv(session, layer, pos, cfg, &k, &v);
             qs[i] = q;
