@@ -16,9 +16,11 @@ Execution-environment constraint: this Devin VM is not the target PC. It exposes
 | GGUF parser + expert index | Implemented, tested synthetic + real header metadata | benchmarks/results/2026-12-09-p1-gguf-head-inspection.json |
 | MXFP4 scalar/AVX2 oracle | Implemented, tested synthetic | benchmarks/results/2026-12-09-p1-mxfp4-kernel-selftest.json |
 | Bounded cache/I/O foundations | Implemented, tested synthetic | cargo tests; benchmarks/results/2026-12-09-r02-io-probe-smoke.json |
-| llama.cpp pinned baseline script | Implemented locally, build pending | reference/llama-cpp-baseline.json; scripts/build-baseline.sh |
-| 20B CPU/GPU inference | Planned | None |
+| llama.cpp pinned baseline | Implemented, CPU build tested locally | reference/llama-cpp-baseline.json; pinned commit d2640767401fd480bd939b18209b460b57a648a4 |
+| 20B CPU inference vertical slice | Implemented, real checkpoint smoke/parity tested | benchmarks/results/2026-12-09-p2-gptoss20b-cpu-vertical-slice-parity.json |
 | 120B inference under caps | Planned | None |
 | 40 accepted tokens/s | Research target | None |
 
-Next: implement GPT-OSS tensor/config loader, scalar CPU graph layers, tokenizer/Harmony path and packed expert-store writer; build pinned llama.cpp baseline; inspect 120B split headers remotely; expand malformed GGUF fuzz fixtures. Do not interpret any result above as model inference or target hardware performance.
+2026-12-09 - P2 initial real-inference evidence: the full pinned 20B MXFP4 checkpoint (12,109,566,944 bytes, sha256 verified) now runs through the Rust GPT-OSS implementation on CPU. Implemented Q8_0 scalar/AVX2 kernels, tensor/config loading, GPT-OSS attention with sinks and sliding windows, YaRN/NeoX RoPE, top-4 softmax-weight MoE routing, SwiGLU-OAI, residuals, output head, tokenizer integration, greedy smoke generation and parallel row matvecs. For raw prompt `Hello, world!`, MoEFlux generated `[12263, 17045, 1402, 168394]` (text `\".\n\nAnswer:\n\n` plus a code fence token), and the pinned llama.cpp reference selects the same first greedy token and prints the same short continuation. This is real local 20B inference, but only a short smoke test on non-target hardware; it is not 120B evidence, not memory-capped and not qualifying throughput evidence.
+
+Next: quantify logit deltas against exact llama.cpp modes, implement batched prefill, packed expert-store writer/streaming cache, 120B split validation, Harmony/chat-template path, Vulkan probes and malformed GGUF fuzz fixtures. Do not interpret the 20B smoke result as target hardware performance.

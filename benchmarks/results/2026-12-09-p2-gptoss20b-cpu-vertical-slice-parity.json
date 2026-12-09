@@ -1,0 +1,371 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p2-gptoss20b-cpu-vertical-slice-parity-smoke",
+  "timestamp_utc": "2026-12-09T05:15:11Z",
+  "commit": "uncommitted-worktree",
+  "hypothesis": "A Rust scalar/AVX2 GPT-OSS graph translated from pinned llama.cpp can execute the real 20B MXFP4 checkpoint and reproduce greedy llama.cpp token choices for a short raw prompt.",
+  "result_type": "real_local_checkpoint_inference_smoke",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "checkpoint": {
+    "path": "benchmarks/raw/models/p-e-w_gpt-oss-20b-heretic-MXFP4_MOE.gguf",
+    "size_bytes": 12109566944,
+    "sha256": "33ebc3cd35d2ef4ac04702934df48007c16a6d24ce9f1a9f07182df131684f89",
+    "sha256_verified": true
+  },
+  "moeflux": {
+    "schema_version": 1,
+    "result_type": "greedy_generate_smoke",
+    "inference_claim": "real local checkpoint prompt evaluation and token generation",
+    "model_files": [
+      "benchmarks/raw/models/p-e-w_gpt-oss-20b-heretic-MXFP4_MOE.gguf"
+    ],
+    "prompt": "Hello, world!",
+    "prompt_token_count": 4,
+    "generated_token_count": 4,
+    "prompt_tokens": [
+      13225,
+      11,
+      2375,
+      0
+    ],
+    "generated_tokens": [
+      12263,
+      17045,
+      1402,
+      168394
+    ],
+    "generated_text": "\".\n\nAnswer:\n\n```",
+    "prefill_seconds": 0.727465322,
+    "decode_seconds": 0.480884713,
+    "prefill_tokens_per_second": 4.123907915984482,
+    "decode_tokens_per_second": 8.318001990635123,
+    "stopped_at_eos": false,
+    "final_prompt_logits_fnv1a64": "17c915ebe512f431",
+    "final_prompt_top_logits": [
+      {
+        "token": 12263,
+        "logit": 12.623123
+      },
+      {
+        "token": 1328,
+        "logit": 12.539389
+      },
+      {
+        "token": 5738,
+        "logit": 12.138985
+      },
+      {
+        "token": 7497,
+        "logit": 11.956268
+      },
+      {
+        "token": 6120,
+        "logit": 11.670807
+      },
+      {
+        "token": 1542,
+        "logit": 11.626532
+      },
+      {
+        "token": 220,
+        "logit": 11.4265175
+      },
+      {
+        "token": 63,
+        "logit": 11.264607
+      },
+      {
+        "token": 10990,
+        "logit": 11.2287655
+      },
+      {
+        "token": 52121,
+        "logit": 11.205728
+      },
+      {
+        "token": 6638,
+        "logit": 11.198477
+      },
+      {
+        "token": 3172,
+        "logit": 11.179601
+      },
+      {
+        "token": 10924,
+        "logit": 11.161092
+      },
+      {
+        "token": 4411,
+        "logit": 11.080334
+      },
+      {
+        "token": 9835,
+        "logit": 11.041295
+      },
+      {
+        "token": 7645,
+        "logit": 10.988104
+      },
+      {
+        "token": 10477,
+        "logit": 10.937068
+      },
+      {
+        "token": 4017,
+        "logit": 10.855378
+      },
+      {
+        "token": 47136,
+        "logit": 10.739606
+      },
+      {
+        "token": 5063,
+        "logit": 10.734778
+      }
+    ],
+    "caveat": "short greedy smoke path on non-target hardware; token-by-token prefill is correctness-oriented and not a qualifying throughput benchmark"
+  },
+  "llama_cpp_reference": {
+    "pinned_commit": "d2640767401fd480bd939b18209b460b57a648a4",
+    "raw_prompt": "Hello, world!",
+    "default_numerics_logit_probe": {
+      "fnv1a64": "546ea12d3e740338",
+      "top_logits": [
+        {
+          "rank": 0,
+          "token": 12263,
+          "logit": 12.6110201
+        },
+        {
+          "rank": 1,
+          "token": 1328,
+          "logit": 12.5290251
+        },
+        {
+          "rank": 2,
+          "token": 5738,
+          "logit": 12.1333199
+        },
+        {
+          "rank": 3,
+          "token": 7497,
+          "logit": 11.9632034
+        },
+        {
+          "rank": 4,
+          "token": 6120,
+          "logit": 11.6941452
+        },
+        {
+          "rank": 5,
+          "token": 1542,
+          "logit": 11.6278582
+        },
+        {
+          "rank": 6,
+          "token": 220,
+          "logit": 11.4081049
+        },
+        {
+          "rank": 7,
+          "token": 63,
+          "logit": 11.2099819
+        },
+        {
+          "rank": 8,
+          "token": 10990,
+          "logit": 11.1728563
+        },
+        {
+          "rank": 9,
+          "token": 6638,
+          "logit": 11.1722126
+        },
+        {
+          "rank": 10,
+          "token": 52121,
+          "logit": 11.168375
+        },
+        {
+          "rank": 11,
+          "token": 10924,
+          "logit": 11.1628876
+        },
+        {
+          "rank": 12,
+          "token": 3172,
+          "logit": 11.1352005
+        },
+        {
+          "rank": 13,
+          "token": 4411,
+          "logit": 11.0997181
+        },
+        {
+          "rank": 14,
+          "token": 9835,
+          "logit": 11.0772696
+        },
+        {
+          "rank": 15,
+          "token": 10477,
+          "logit": 10.9779329
+        },
+        {
+          "rank": 16,
+          "token": 7645,
+          "logit": 10.9419441
+        },
+        {
+          "rank": 17,
+          "token": 4017,
+          "logit": 10.8731632
+        },
+        {
+          "rank": 18,
+          "token": 47136,
+          "logit": 10.7664423
+        },
+        {
+          "rank": 19,
+          "token": 60964,
+          "logit": 10.7276802
+        }
+      ],
+      "prompt_tokens": [
+        13225,
+        11,
+        2375,
+        0
+      ]
+    },
+    "f32_kv_no_flash_logit_probe": {
+      "fnv1a64": "b749e8cd5747d185",
+      "top_logits": [
+        {
+          "rank": 0,
+          "token": 12263,
+          "logit": 12.6762333
+        },
+        {
+          "rank": 1,
+          "token": 1328,
+          "logit": 12.4978762
+        },
+        {
+          "rank": 2,
+          "token": 5738,
+          "logit": 12.1722946
+        },
+        {
+          "rank": 3,
+          "token": 7497,
+          "logit": 12.0199833
+        },
+        {
+          "rank": 4,
+          "token": 6120,
+          "logit": 11.7097692
+        },
+        {
+          "rank": 5,
+          "token": 1542,
+          "logit": 11.687952
+        },
+        {
+          "rank": 6,
+          "token": 220,
+          "logit": 11.3952694
+        },
+        {
+          "rank": 7,
+          "token": 63,
+          "logit": 11.263155
+        },
+        {
+          "rank": 8,
+          "token": 52121,
+          "logit": 11.2608662
+        },
+        {
+          "rank": 9,
+          "token": 10990,
+          "logit": 11.2222834
+        },
+        {
+          "rank": 10,
+          "token": 6638,
+          "logit": 11.2211361
+        },
+        {
+          "rank": 11,
+          "token": 10924,
+          "logit": 11.2070103
+        },
+        {
+          "rank": 12,
+          "token": 3172,
+          "logit": 11.1910973
+        },
+        {
+          "rank": 13,
+          "token": 4411,
+          "logit": 11.1200676
+        },
+        {
+          "rank": 14,
+          "token": 9835,
+          "logit": 11.0838299
+        },
+        {
+          "rank": 15,
+          "token": 10477,
+          "logit": 11.0100517
+        },
+        {
+          "rank": 16,
+          "token": 7645,
+          "logit": 11.0078602
+        },
+        {
+          "rank": 17,
+          "token": 4017,
+          "logit": 10.9472857
+        },
+        {
+          "rank": 18,
+          "token": 47136,
+          "logit": 10.7854233
+        },
+        {
+          "rank": 19,
+          "token": 60964,
+          "logit": 10.74786
+        }
+      ],
+      "prompt_tokens": [
+        13225,
+        11,
+        2375,
+        0
+      ]
+    },
+    "raw_completion_stdout": "Hello, world!\".\n\nAnswer:\n\n```\n\n",
+    "notes": "llama-completion raw mode printed continuation consistent with generated ids [12263,17045,...]; logit probes are the precise machine-readable reference here."
+  },
+  "comparison": {
+    "prompt_tokens_match": true,
+    "first_generated_token": 12263,
+    "llama_top_token_default": 12263,
+    "llama_top_token_f32_no_flash": 12263,
+    "first_generated_matches_llama_greedy": true,
+    "observed_logit_delta_note": "Top-token ordering and values are close but not bitwise identical; remaining deltas are expected from accumulation order and llama.cpp cache/attention precision paths. No bitwise-parity claim is made."
+  },
+  "limitations": [
+    "Only four prompt tokens and four generated tokens on non-target VM hardware.",
+    "Prefill is token-by-token in MoEFlux and correctness-oriented, not optimized batched prefill.",
+    "This is not the 120B target model, not under memory caps, and not qualifying throughput evidence.",
+    "Baseline raw CLI output is influenced by interactive printing; machine-readable harness logits are the primary parity evidence."
+  ]
+}

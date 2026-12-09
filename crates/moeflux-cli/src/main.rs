@@ -5,6 +5,7 @@ use moeflux_kernels::{
     dequantize_row_mxfp4, dot_f32, dot_f32_scalar, dot_mxfp4_f32, dot_mxfp4_f32_scalar,
     quantize_row_mxfp4_ref, MXFP4_BLOCK_VALUES,
 };
+use moeflux_model::GptOssModel;
 use moeflux_store::IoExecutor;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -31,6 +32,33 @@ enum Command {
         model: Vec<PathBuf>,
         #[arg(long)]
         full_tensor_list: bool,
+    },
+    /// Tokenize a prompt and greedily decode a short local continuation.
+    GenerateSmoke {
+        #[arg(long, required = true, num_args = 1..)]
+        model: Vec<PathBuf>,
+        #[arg(long)]
+        tokenizer: PathBuf,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long, default_value_t = 4)]
+        max_new_tokens: usize,
+        #[arg(long, default_value_t = 1024)]
+        max_positions: usize,
+        #[arg(long)]
+        no_add_bos: bool,
+    },
+    /// Execute real single-token forward passes through a local GPT-OSS GGUF checkpoint.
+    /// This is a numerical smoke/parity path, not a generation-throughput benchmark.
+    ForwardSmoke {
+        #[arg(long, required = true, num_args = 1..)]
+        model: Vec<PathBuf>,
+        #[arg(long, default_value_t = 199998)]
+        token: u32,
+        #[arg(long, default_value_t = 1)]
+        steps: usize,
+        #[arg(long, default_value_t = 256)]
+        max_positions: usize,
     },
     /// Run deterministic scalar/SIMD MXFP4 numerical self-tests and a small synthetic timing probe.
     KernelSelftest,
@@ -71,6 +99,27 @@ fn run() -> Result<()> {
             model,
             full_tensor_list,
         } => inspect(&model, full_tensor_list)?,
+        Command::GenerateSmoke {
+            model,
+            tokenizer,
+            prompt,
+            max_new_tokens,
+            max_positions,
+            no_add_bos,
+        } => generate_smoke(
+            &model,
+            &tokenizer,
+            &prompt,
+            max_new_tokens,
+            max_positions,
+            no_add_bos,
+        )?,
+        Command::ForwardSmoke {
+            model,
+            token,
+            steps,
+            max_positions,
+        } => forward_smoke(&model, token, steps, max_positions)?,
         Command::KernelSelftest => kernel_selftest()?,
         Command::BenchIo {
             file,
@@ -81,6 +130,235 @@ fn run() -> Result<()> {
             sequential,
         } => bench_io(&file, block_bytes, reads, workers, queue_depth, sequential)?,
     }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct GenerateSmokeReport {
+    schema_version: u32,
+    result_type: &'static str,
+    inference_claim: &'static str,
+    model_files: Vec<String>,
+    prompt: String,
+    prompt_token_count: usize,
+    generated_token_count: usize,
+    prompt_tokens: Vec<u32>,
+    generated_tokens: Vec<u32>,
+    generated_text: String,
+    prefill_seconds: f64,
+    decode_seconds: f64,
+    prefill_tokens_per_second: f64,
+    decode_tokens_per_second: f64,
+    stopped_at_eos: bool,
+    final_prompt_logits_fnv1a64: String,
+    final_prompt_top_logits: Vec<TopLogit>,
+    caveat: &'static str,
+}
+
+fn generate_smoke(
+    paths: &[PathBuf],
+    tokenizer_path: &PathBuf,
+    prompt: &str,
+    max_new_tokens: usize,
+    max_positions: usize,
+    no_add_bos: bool,
+) -> Result<()> {
+    let model = GptOssModel::open(paths)?;
+    let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path).map_err(|error| {
+        MoefluxError::InvalidInput(format!(
+            "failed to load tokenizer {}: {error}",
+            tokenizer_path.display()
+        ))
+    })?;
+    let mut tokens = tokenizer
+        .encode(prompt, false)
+        .map_err(|error| MoefluxError::InvalidInput(format!("tokenizer encode failed: {error}")))?
+        .get_ids()
+        .to_vec();
+    if !no_add_bos && model.config.add_bos_token {
+        if let Some(bos) = model.config.bos_token_id {
+            tokens.insert(0, bos);
+        }
+    }
+    if tokens.is_empty() {
+        return Err(MoefluxError::InvalidInput(
+            "prompt tokenized to zero tokens".into(),
+        ));
+    }
+    if tokens.len() + max_new_tokens > max_positions {
+        return Err(MoefluxError::InvalidInput(format!(
+            "prompt {} + generation {max_new_tokens} exceeds max positions {max_positions}",
+            tokens.len()
+        )));
+    }
+
+    let mut session = model.new_session(max_positions);
+    let prefill_start = Instant::now();
+    let mut logits = Vec::new();
+    for token in &tokens {
+        logits = model.forward_next(&mut session, *token)?;
+    }
+    let prefill_seconds = prefill_start.elapsed().as_secs_f64();
+
+    let mut prompt_ranked = logits.iter().copied().enumerate().collect::<Vec<_>>();
+    prompt_ranked.sort_by(|(ia, a), (ib, b)| {
+        b.partial_cmp(a)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| ia.cmp(ib))
+    });
+    let final_prompt_top_logits = prompt_ranked
+        .iter()
+        .take(20)
+        .map(|(token, logit)| TopLogit {
+            token: *token,
+            logit: *logit,
+        })
+        .collect::<Vec<_>>();
+    let mut prompt_hash = 0xcbf29ce484222325_u64;
+    for value in &logits {
+        for byte in value.to_le_bytes() {
+            prompt_hash ^= u64::from(byte);
+            prompt_hash = prompt_hash.wrapping_mul(0x100000001b3);
+        }
+    }
+
+    let mut generated = Vec::new();
+    let decode_start = Instant::now();
+    let mut stopped_at_eos = false;
+    for step in 0..max_new_tokens {
+        let next = argmax(&logits)?;
+        generated.push(next);
+        if Some(next) == model.config.eos_token_id {
+            stopped_at_eos = true;
+            break;
+        }
+        if step + 1 < max_new_tokens {
+            logits = model.forward_next(&mut session, next)?;
+        }
+    }
+    let decode_seconds = decode_start.elapsed().as_secs_f64();
+    let generated_text = tokenizer
+        .decode(&generated, false)
+        .map_err(|error| MoefluxError::InvalidInput(format!("tokenizer decode failed: {error}")))?;
+    let generated_len = generated.len();
+    let report = GenerateSmokeReport {
+        schema_version: 1,
+        result_type: "greedy_generate_smoke",
+        inference_claim: "real local checkpoint prompt evaluation and token generation",
+        model_files: paths.iter().map(|p| p.display().to_string()).collect(),
+        prompt: prompt.to_owned(),
+        prompt_token_count: tokens.len(),
+        generated_token_count: generated.len(),
+        prompt_tokens: tokens,
+        generated_tokens: generated,
+        generated_text,
+        prefill_seconds,
+        decode_seconds,
+        prefill_tokens_per_second: (session.position.saturating_sub(generated_len)) as f64
+            / prefill_seconds.max(1e-12),
+        decode_tokens_per_second: generated_len as f64 / decode_seconds.max(1e-12),
+        stopped_at_eos,
+        final_prompt_logits_fnv1a64: format!("{prompt_hash:016x}"),
+        final_prompt_top_logits,
+        caveat: "short greedy smoke path on non-target hardware; token-by-token prefill is correctness-oriented and not a qualifying throughput benchmark",
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).expect("JSON serialization")
+    );
+    Ok(())
+}
+
+fn argmax(logits: &[f32]) -> Result<u32> {
+    logits
+        .iter()
+        .enumerate()
+        .max_by(|(ia, a), (ib, b)| {
+            a.partial_cmp(b)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| ib.cmp(ia))
+        })
+        .map(|(index, _)| index as u32)
+        .ok_or_else(|| MoefluxError::InvalidInput("cannot argmax empty logits".into()))
+}
+
+#[derive(Serialize)]
+struct ForwardSmokeReport {
+    schema_version: u32,
+    result_type: &'static str,
+    inference_claim: &'static str,
+    model_files: Vec<String>,
+    token: u32,
+    steps: usize,
+    elapsed_seconds: f64,
+    forward_passes_per_second: f64,
+    logits_len: usize,
+    top_logits: Vec<TopLogit>,
+    logits_fnv1a64: String,
+    all_finite: bool,
+    caveat: &'static str,
+}
+
+#[derive(Serialize)]
+struct TopLogit {
+    token: usize,
+    logit: f32,
+}
+
+fn forward_smoke(paths: &[PathBuf], token: u32, steps: usize, max_positions: usize) -> Result<()> {
+    if steps == 0 {
+        return Err(MoefluxError::InvalidInput(
+            "forward-smoke steps must be nonzero".into(),
+        ));
+    }
+    let model = GptOssModel::open(paths)?;
+    let mut session = model.new_session(max_positions);
+    let start = Instant::now();
+    let mut logits = Vec::new();
+    for _ in 0..steps {
+        logits = model.forward_next(&mut session, token)?;
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    let mut ranked = logits.iter().copied().enumerate().collect::<Vec<_>>();
+    ranked.sort_by(|(ia, a), (ib, b)| {
+        b.partial_cmp(a)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| ia.cmp(ib))
+    });
+    let top_logits = ranked
+        .iter()
+        .take(10)
+        .map(|(token, logit)| TopLogit {
+            token: *token,
+            logit: *logit,
+        })
+        .collect::<Vec<_>>();
+    let mut hash = 0xcbf29ce484222325_u64;
+    for value in &logits {
+        for byte in value.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    let report = ForwardSmokeReport {
+        schema_version: 1,
+        result_type: "single_token_forward_smoke",
+        inference_claim: "real local checkpoint forward computation",
+        model_files: paths.iter().map(|p| p.display().to_string()).collect(),
+        token,
+        steps,
+        elapsed_seconds: elapsed,
+        forward_passes_per_second: steps as f64 / elapsed.max(1e-12),
+        logits_len: logits.len(),
+        top_logits,
+        logits_fnv1a64: format!("{hash:016x}"),
+        all_finite: logits.iter().all(|v| v.is_finite()),
+        caveat: "repeats one supplied token without tokenizer/chat-template prompting; not prefill, decode generation, or target-hardware throughput evidence",
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).expect("JSON serialization")
+    );
     Ok(())
 }
 

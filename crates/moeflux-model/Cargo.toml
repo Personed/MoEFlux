@@ -1,0 +1,14 @@
+[package]
+name = "moeflux-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+moeflux-core = { path = "../moeflux-core" }
+moeflux-format = { path = "../moeflux-format" }
+moeflux-kernels = { path = "../moeflux-kernels" }
+serde.workspace = true
+rayon.workspace = true

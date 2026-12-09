@@ -1,0 +1,575 @@
+use crate::{rope::YarnRope, GptOssConfig};
+use moeflux_core::{MoefluxError, QuantType, Result};
+use moeflux_format::{GgufFile, GgufShardSet, TensorInfo};
+use moeflux_kernels::{dequantize_row_mxfp4, dequantize_row_q8_0, dot_mxfp4_f32, dot_q8_0_f32};
+use rayon::prelude::*;
+use std::path::Path;
+
+pub struct GptOssModel {
+    shards: GgufShardSet,
+    pub config: GptOssConfig,
+    rope: YarnRope,
+}
+
+pub struct GptOssSession {
+    pub position: usize,
+    k_cache: Vec<Vec<f32>>,
+    v_cache: Vec<Vec<f32>>,
+}
+
+impl GptOssSession {
+    pub fn new(config: &GptOssConfig, max_positions: usize) -> Self {
+        let width = config.attention_kv_heads * config.attention_key_length;
+        let k_cache = (0..config.block_count)
+            .map(|_| vec![0.0; max_positions * width])
+            .collect();
+        let v_cache = (0..config.block_count)
+            .map(|_| vec![0.0; max_positions * width])
+            .collect();
+        Self {
+            position: 0,
+            k_cache,
+            v_cache,
+        }
+    }
+}
+
+impl GptOssModel {
+    pub fn open(paths: &[impl AsRef<Path>]) -> Result<Self> {
+        let shards = GgufShardSet::open(paths)?;
+        let config = GptOssConfig::from_gguf(&shards.files()[0])?;
+        let rope = YarnRope::gpt_oss(
+            config.attention_key_length,
+            config.rope_original_context_length,
+            config.rope_frequency_base,
+            config.rope_scaling_factor,
+        );
+        let model = Self {
+            shards,
+            config,
+            rope,
+        };
+        model.validate_required_tensors()?;
+        Ok(model)
+    }
+
+    fn validate_required_tensors(&self) -> Result<()> {
+        for name in ["token_embd.weight", "output_norm.weight", "output.weight"] {
+            self.tensor_entry(name)?;
+        }
+        for layer in 0..self.config.block_count {
+            for suffix in [
+                "attn_norm.weight",
+                "attn_q.weight",
+                "attn_q.bias",
+                "attn_k.weight",
+                "attn_k.bias",
+                "attn_v.weight",
+                "attn_v.bias",
+                "attn_sinks.weight",
+                "attn_output.weight",
+                "attn_output.bias",
+                "post_attention_norm.weight",
+                "ffn_gate_inp.weight",
+                "ffn_gate_inp.bias",
+                "ffn_gate_exps.weight",
+                "ffn_gate_exps.bias",
+                "ffn_up_exps.weight",
+                "ffn_up_exps.bias",
+                "ffn_down_exps.weight",
+                "ffn_down_exps.bias",
+            ] {
+                self.tensor_entry(&format!("blk.{layer}.{suffix}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn tensor_entry(&self, name: &str) -> Result<(&GgufFile, &TensorInfo)> {
+        let (index, tensor) = self
+            .shards
+            .find_tensor(name)
+            .ok_or_else(|| MoefluxError::InvalidFormat(format!("missing tensor {name}")))?;
+        Ok((&self.shards.files()[index], tensor))
+    }
+
+    pub fn tensor_dimensions(&self, name: &str) -> Result<Vec<u64>> {
+        Ok(self.tensor_entry(name)?.1.dimensions.clone())
+    }
+
+    fn embedding(&self, token: u32) -> Result<Vec<f32>> {
+        let (file, tensor) = self.tensor_entry("token_embd.weight")?;
+        let row = usize::try_from(token)
+            .map_err(|_| MoefluxError::InvalidInput("token overflow".into()))?;
+        dequant_row(file, tensor, row, tensor.dimensions[0] as usize)
+    }
+
+    fn matvec(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
+        let (file, tensor) = self.tensor_entry(name)?;
+        matvec(file, tensor, input)
+    }
+
+    fn expert_matvec(&self, name: &str, expert: usize, input: &[f32]) -> Result<Vec<f32>> {
+        let (file, tensor) = self.tensor_entry(name)?;
+        expert_matvec(file, tensor, expert, input)
+    }
+
+    fn vector_row(&self, name: &str, row: usize) -> Result<Vec<f32>> {
+        let (file, tensor) = self.tensor_entry(name)?;
+        dequant_row(file, tensor, row, tensor.dimensions[0] as usize)
+    }
+
+    fn rms_norm(&self, input: &[f32], name: &str) -> Result<Vec<f32>> {
+        let weights = self.vector_row(name, 0)?;
+        Ok(rms_norm(input, &weights, self.config.norm_eps))
+    }
+
+    pub fn new_session(&self, max_positions: usize) -> GptOssSession {
+        GptOssSession::new(&self.config, max_positions)
+    }
+
+    /// Execute one token at the session's next position and return output logits.
+    /// This is a correctness-first scalar/AVX2 CPU vertical slice, not an optimized engine.
+    pub fn forward_next(&self, session: &mut GptOssSession, token: u32) -> Result<Vec<f32>> {
+        forward_token(self, session, token)
+    }
+}
+
+pub fn forward_token(
+    model: &GptOssModel,
+    session: &mut GptOssSession,
+    token: u32,
+) -> Result<Vec<f32>> {
+    let cfg = &model.config;
+    if token as usize >= cfg.vocab_size {
+        return Err(MoefluxError::InvalidInput(format!(
+            "token {token} outside vocabulary {}",
+            cfg.vocab_size
+        )));
+    }
+    let pos = session.position;
+    if pos >= cfg.context_length {
+        return Err(MoefluxError::InvalidInput(format!(
+            "position {pos} outside context {}",
+            cfg.context_length
+        )));
+    }
+    let mut x = model.embedding(token)?;
+    if x.len() != cfg.embedding_length {
+        return Err(MoefluxError::InvalidFormat(format!(
+            "embedding width {} does not match config {}",
+            x.len(),
+            cfg.embedding_length
+        )));
+    }
+
+    for layer in 0..cfg.block_count {
+        let prefix = format!("blk.{layer}");
+        let residual = x.clone();
+        let attn_input = model.rms_norm(&x, &format!("{prefix}.attn_norm.weight"))?;
+
+        let mut q = model.matvec(&format!("{prefix}.attn_q.weight"), &attn_input)?;
+        add_bias(
+            &mut q,
+            &model.vector_row(&format!("{prefix}.attn_q.bias"), 0)?,
+        )?;
+        let mut k = model.matvec(&format!("{prefix}.attn_k.weight"), &attn_input)?;
+        add_bias(
+            &mut k,
+            &model.vector_row(&format!("{prefix}.attn_k.bias"), 0)?,
+        )?;
+        let mut v = model.matvec(&format!("{prefix}.attn_v.weight"), &attn_input)?;
+        add_bias(
+            &mut v,
+            &model.vector_row(&format!("{prefix}.attn_v.bias"), 0)?,
+        )?;
+
+        validate_width(&q, cfg.q_width(), "q")?;
+        validate_width(&k, cfg.kv_width(), "k")?;
+        validate_width(&v, cfg.kv_width(), "v")?;
+
+        rotate_heads(
+            &model.rope,
+            &mut q,
+            pos,
+            cfg.attention_heads,
+            cfg.attention_key_length,
+        );
+        rotate_heads(
+            &model.rope,
+            &mut k,
+            pos,
+            cfg.attention_kv_heads,
+            cfg.attention_key_length,
+        );
+
+        write_kv(session, layer, pos, cfg, &k, &v);
+        let sinks = model.vector_row(&format!("{prefix}.attn_sinks.weight"), 0)?;
+        let attn_out = attention(model, session, layer, pos, &q, &sinks)?;
+        let projected = model.matvec(&format!("{prefix}.attn_output.weight"), &attn_out)?;
+        let mut projected = projected;
+        add_bias(
+            &mut projected,
+            &model.vector_row(&format!("{prefix}.attn_output.bias"), 0)?,
+        )?;
+        for (dst, (a, b)) in x.iter_mut().zip(residual.iter().zip(projected.iter())) {
+            *dst = a + b;
+        }
+
+        let residual = x.clone();
+        let ffn_input = model.rms_norm(&x, &format!("{prefix}.post_attention_norm.weight"))?;
+        let moe_out = moe(model, layer, &ffn_input)?;
+        for (dst, (a, b)) in x.iter_mut().zip(residual.iter().zip(moe_out.iter())) {
+            *dst = a + b;
+        }
+    }
+
+    let final_norm = model.rms_norm(&x, "output_norm.weight")?;
+    let logits = model.matvec("output.weight", &final_norm)?;
+    session.position += 1;
+    Ok(logits)
+}
+
+fn validate_width(values: &[f32], expected: usize, name: &str) -> Result<()> {
+    if values.len() != expected {
+        return Err(MoefluxError::InvalidFormat(format!(
+            "{name} width {} does not match {expected}",
+            values.len()
+        )));
+    }
+    Ok(())
+}
+
+fn write_kv(
+    session: &mut GptOssSession,
+    layer: usize,
+    pos: usize,
+    cfg: &GptOssConfig,
+    k: &[f32],
+    v: &[f32],
+) {
+    let width = cfg.kv_width();
+    let dst = pos * width;
+    session.k_cache[layer][dst..dst + width].copy_from_slice(k);
+    session.v_cache[layer][dst..dst + width].copy_from_slice(v);
+}
+
+fn attention(
+    model: &GptOssModel,
+    session: &GptOssSession,
+    layer: usize,
+    pos: usize,
+    q: &[f32],
+    sinks: &[f32],
+) -> Result<Vec<f32>> {
+    let cfg = &model.config;
+    let head_dim = cfg.attention_key_length;
+    let kv_width = cfg.kv_width();
+    if sinks.len() != cfg.attention_heads {
+        return Err(MoefluxError::InvalidFormat(format!(
+            "attention sink width {} does not match heads {}",
+            sinks.len(),
+            cfg.attention_heads
+        )));
+    }
+    let sliding = cfg.head_is_sliding_window(layer);
+    let first = if sliding {
+        pos.saturating_sub(cfg.sliding_window.saturating_sub(1))
+    } else {
+        0
+    };
+    let scale = 1.0 / (head_dim as f32).sqrt();
+    let mut output = vec![0.0; cfg.attention_heads * head_dim];
+    let mut scores = vec![0.0_f32; pos + 1];
+    let group = cfg.attention_heads / cfg.attention_kv_heads;
+
+    for head in 0..cfg.attention_heads {
+        let kv_head = head / group;
+        let qhead = &q[head * head_dim..(head + 1) * head_dim];
+        let mut max = sinks[head];
+        for p in first..=pos {
+            let koff = p * kv_width + kv_head * head_dim;
+            let key = &session.k_cache[layer][koff..koff + head_dim];
+            let score = dot_f32_local(qhead, key) * scale;
+            scores[p - first] = score;
+            max = max.max(score);
+        }
+        let mut sum = (sinks[head] - max).exp();
+        for p in first..=pos {
+            let value = (scores[p - first] - max).exp();
+            scores[p - first] = value;
+            sum += value;
+        }
+        let inv_sum = 1.0 / sum;
+        let out = &mut output[head * head_dim..(head + 1) * head_dim];
+        out.fill(0.0);
+        for p in first..=pos {
+            let weight = scores[p - first] * inv_sum;
+            let voff = p * kv_width + kv_head * head_dim;
+            let value = &session.v_cache[layer][voff..voff + head_dim];
+            for (dst, value) in out.iter_mut().zip(value.iter()) {
+                *dst += weight * value;
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<Vec<f32>> {
+    let cfg = &model.config;
+    let prefix = format!("blk.{layer}");
+    let mut router = model.matvec(&format!("{prefix}.ffn_gate_inp.weight"), input)?;
+    add_bias(
+        &mut router,
+        &model.vector_row(&format!("{prefix}.ffn_gate_inp.bias"), 0)?,
+    )?;
+    validate_width(&router, cfg.expert_count, "router")?;
+
+    let mut ranked = router.iter().copied().enumerate().collect::<Vec<_>>();
+    ranked.sort_by(|(ia, a), (ib, b)| {
+        b.partial_cmp(a)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| ia.cmp(ib))
+    });
+    let selected = ranked[..cfg.expert_used_count].to_vec();
+    let max_logit = selected
+        .iter()
+        .map(|(_, value)| *value)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let denominator = selected
+        .iter()
+        .map(|(_, value)| (*value - max_logit).exp())
+        .sum::<f32>();
+
+    let mut output = vec![0.0_f32; cfg.embedding_length];
+    for (expert, logit) in selected {
+        let routing_weight = (logit - max_logit).exp() / denominator;
+        let gate = model.expert_matvec(&format!("{prefix}.ffn_gate_exps.weight"), expert, input)?;
+        let up = model.expert_matvec(&format!("{prefix}.ffn_up_exps.weight"), expert, input)?;
+        let gate_bias = model.vector_row(&format!("{prefix}.ffn_gate_exps.bias"), expert)?;
+        let up_bias = model.vector_row(&format!("{prefix}.ffn_up_exps.bias"), expert)?;
+        validate_width(&gate, cfg.feed_forward_length, "expert gate")?;
+        validate_width(&up, cfg.feed_forward_length, "expert up")?;
+
+        let mut hidden = vec![0.0; cfg.feed_forward_length];
+        for i in 0..cfg.feed_forward_length {
+            hidden[i] = swiglu_oai(gate[i] + gate_bias[i], up[i] + up_bias[i], 1.702, 7.0);
+        }
+        let down =
+            model.expert_matvec(&format!("{prefix}.ffn_down_exps.weight"), expert, &hidden)?;
+        let down_bias = model.vector_row(&format!("{prefix}.ffn_down_exps.bias"), expert)?;
+        validate_width(&down, cfg.embedding_length, "expert down")?;
+        for (dst, value) in output.iter_mut().zip(down.iter().zip(down_bias.iter())) {
+            *dst += routing_weight * (value.0 + value.1);
+        }
+    }
+    Ok(output)
+}
+
+pub fn swiglu_oai(gate: f32, up: f32, alpha: f32, limit: f32) -> f32 {
+    let x = gate.min(limit);
+    let y = up.clamp(-limit, limit);
+    let out_glu = x / (1.0 + (-alpha * x).exp());
+    out_glu * (y + 1.0)
+}
+
+pub fn rms_norm(input: &[f32], weights: &[f32], eps: f32) -> Vec<f32> {
+    assert_eq!(input.len(), weights.len());
+    let mean_square = input.iter().map(|x| x * x).sum::<f32>() / input.len() as f32;
+    let scale = 1.0 / (mean_square + eps).sqrt();
+    input
+        .iter()
+        .zip(weights.iter())
+        .map(|(x, w)| x * scale * w)
+        .collect()
+}
+
+fn add_bias(output: &mut [f32], bias: &[f32]) -> Result<()> {
+    if output.len() != bias.len() {
+        return Err(MoefluxError::InvalidFormat(format!(
+            "bias width {} does not match output {}",
+            bias.len(),
+            output.len()
+        )));
+    }
+    for (dst, bias) in output.iter_mut().zip(bias.iter()) {
+        *dst += bias;
+    }
+    Ok(())
+}
+
+fn rotate_heads(rope: &YarnRope, values: &mut [f32], pos: usize, heads: usize, head_dim: usize) {
+    for head in 0..heads {
+        rope.rotate_neox(&mut values[head * head_dim..(head + 1) * head_dim], pos);
+    }
+}
+
+fn matvec(file: &GgufFile, tensor: &TensorInfo, input: &[f32]) -> Result<Vec<f32>> {
+    let dims = matrix_dims(tensor, input.len())?;
+    (0..dims.outputs)
+        .into_par_iter()
+        .map(|row| dot_row(file, tensor, row, input))
+        .collect()
+}
+
+fn expert_matvec(
+    file: &GgufFile,
+    tensor: &TensorInfo,
+    expert: usize,
+    input: &[f32],
+) -> Result<Vec<f32>> {
+    if tensor.dimensions.len() != 3 {
+        return Err(MoefluxError::InvalidFormat(format!(
+            "{} is not a three-dimensional expert tensor",
+            tensor.name
+        )));
+    }
+    if expert >= tensor.dimensions[2] as usize {
+        return Err(MoefluxError::InvalidInput(format!(
+            "expert {expert} outside tensor {} expert count {}",
+            tensor.name, tensor.dimensions[2]
+        )));
+    }
+    let input_len = tensor.dimensions[0] as usize;
+    if input_len != input.len() {
+        return Err(MoefluxError::InvalidFormat(format!(
+            "{} input width {} does not match {}",
+            tensor.name,
+            input_len,
+            input.len()
+        )));
+    }
+    let outputs = tensor.dimensions[1] as usize;
+    let row_bytes = tensor.quant_type.byte_len(input_len as u64)? as usize;
+    let rows_per_expert = outputs;
+    let bytes = file.tensor_bytes(tensor)?;
+    (0..rows_per_expert)
+        .into_par_iter()
+        .map(|row| {
+            let row_index = expert * rows_per_expert + row;
+            let start = row_index
+                .checked_mul(row_bytes)
+                .ok_or_else(|| MoefluxError::InvalidFormat("expert row byte overflow".into()))?;
+            let row_bytes_slice = bytes.get(start..start + row_bytes).ok_or_else(|| {
+                MoefluxError::InvalidFormat(format!("{} row out of bounds", tensor.name))
+            })?;
+            quant_dot(tensor.quant_type, row_bytes_slice, input)
+        })
+        .collect()
+}
+
+struct MatrixDims {
+    outputs: usize,
+}
+
+fn matrix_dims(tensor: &TensorInfo, input_len: usize) -> Result<MatrixDims> {
+    if tensor.dimensions.len() != 2 {
+        return Err(MoefluxError::InvalidFormat(format!(
+            "{} is not a two-dimensional matrix",
+            tensor.name
+        )));
+    }
+    if tensor.dimensions[0] as usize != input_len {
+        return Err(MoefluxError::InvalidFormat(format!(
+            "{} input width {} does not match {input_len}",
+            tensor.name, tensor.dimensions[0]
+        )));
+    }
+    Ok(MatrixDims {
+        outputs: tensor.dimensions[1] as usize,
+    })
+}
+
+fn dot_row(file: &GgufFile, tensor: &TensorInfo, row: usize, input: &[f32]) -> Result<f32> {
+    let row_bytes = tensor.quant_type.byte_len(input.len() as u64)? as usize;
+    let bytes = file.tensor_bytes(tensor)?;
+    let start = row
+        .checked_mul(row_bytes)
+        .ok_or_else(|| MoefluxError::InvalidFormat("matrix row byte overflow".into()))?;
+    let row_slice = bytes
+        .get(start..start + row_bytes)
+        .ok_or_else(|| MoefluxError::InvalidFormat(format!("{} row out of bounds", tensor.name)))?;
+    quant_dot(tensor.quant_type, row_slice, input)
+}
+
+fn dequant_row(file: &GgufFile, tensor: &TensorInfo, row: usize, len: usize) -> Result<Vec<f32>> {
+    let row_bytes = tensor.quant_type.byte_len(len as u64)? as usize;
+    let bytes = file.tensor_bytes(tensor)?;
+    let start = row
+        .checked_mul(row_bytes)
+        .ok_or_else(|| MoefluxError::InvalidFormat("vector row byte overflow".into()))?;
+    let row_slice = bytes
+        .get(start..start + row_bytes)
+        .ok_or_else(|| MoefluxError::InvalidFormat(format!("{} row out of bounds", tensor.name)))?;
+    let mut out = vec![0.0; len];
+    match tensor.quant_type {
+        QuantType::F32 => {
+            for (dst, src) in out.iter_mut().zip(row_slice.chunks_exact(4)) {
+                *dst = f32::from_le_bytes(src.try_into().expect("row length checked"));
+            }
+        }
+        QuantType::Q8_0 => dequantize_row_q8_0(row_slice, &mut out)?,
+        QuantType::Mxfp4 => dequantize_row_mxfp4(row_slice, &mut out)?,
+        quant => {
+            return Err(MoefluxError::Unsupported(format!(
+                "dequantizing {:?} row of {}",
+                quant, tensor.name
+            )))
+        }
+    }
+    Ok(out)
+}
+
+fn quant_dot(quant: QuantType, packed: &[u8], input: &[f32]) -> Result<f32> {
+    match quant {
+        QuantType::F32 => {
+            if packed.len() != input.len() * 4 {
+                return Err(MoefluxError::InvalidFormat(format!(
+                    "F32 packed row {} does not match {} elements",
+                    packed.len(),
+                    input.len()
+                )));
+            }
+            let mut acc = 0.0;
+            for (src, rhs) in packed.chunks_exact(4).zip(input.iter()) {
+                acc += f32::from_le_bytes(src.try_into().expect("row length checked")) * rhs;
+            }
+            Ok(acc)
+        }
+        QuantType::Q8_0 => dot_q8_0_f32(packed, input),
+        QuantType::Mxfp4 => dot_mxfp4_f32(packed, input),
+        quant => Err(MoefluxError::Unsupported(format!(
+            "matvec for quantized type {quant:?}"
+        ))),
+    }
+}
+
+fn dot_f32_local(lhs: &[f32], rhs: &[f32]) -> f32 {
+    debug_assert_eq!(lhs.len(), rhs.len());
+    let mut acc = 0.0;
+    for (lhs, rhs) in lhs.iter().zip(rhs.iter()) {
+        acc += lhs * rhs;
+    }
+    acc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rms_norm_scales_by_weights() {
+        let out = rms_norm(&[3.0, 4.0], &[2.0, 0.5], 0.0);
+        let rms = (12.5_f32).sqrt();
+        assert!((out[0] - 3.0 / rms * 2.0).abs() < 1e-5);
+        assert!((out[1] - 4.0 / rms * 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn swiglu_oai_matches_reference_formula() {
+        let x = 8.0_f32.min(7.0);
+        let y = (-9.0_f32).clamp(-7.0, 7.0);
+        let expected = x / (1.0 + (-1.702 * x).exp()) * (y + 1.0);
+        assert_eq!(swiglu_oai(8.0, -9.0, 1.702, 7.0), expected);
+    }
+}
