@@ -17,8 +17,7 @@ cpufreq-info > "$OUT/cpufreq.txt" 2>&1 || true
 
 # 1. verify model integrity against the manifest
 ./target/release/moeflux verify \
-  benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00001-of-00002.gguf \
-  benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00002-of-00002.gguf \
+  --model benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00001-of-00002.gguf benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00002-of-00002.gguf \
   > "$OUT/verify.json" 2>&1 || echo "VERIFY FAILED - do not proceed with qualification" 
 
 # 2. io calibration on the actual SSD (non-destructive positional reads)
