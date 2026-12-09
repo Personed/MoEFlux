@@ -1367,48 +1367,76 @@ pub fn forward_batch_prefill(
         for x in xs.iter() {
             attn_inputs.push(model.rms_norm(x, &format!("{prefix}.attn_norm.weight"))?);
         }
-        for (i, x) in xs.iter_mut().enumerate() {
+        // Position-parallel attention: q/k/v projections are independent per position.
+        // KV writes then happen in order (cheap memcpy), and attention itself runs in
+        // parallel — causality is preserved because every write precedes every read,
+        // exactly as in the sequential path; per-position arithmetic is unchanged.
+        let projected_inputs = (0..n)
+            .into_par_iter()
+            .map(
+                |i| -> Result<(usize, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>)> {
+                    let pos = base + i;
+                    let attn_input = &attn_inputs[i];
+                    let mut q = model.matvec(&format!("{prefix}.attn_q.weight"), attn_input)?;
+                    add_bias(
+                        &mut q,
+                        &model.vector_row(&format!("{prefix}.attn_q.bias"), 0)?,
+                    )?;
+                    let mut k = model.matvec(&format!("{prefix}.attn_k.weight"), attn_input)?;
+                    add_bias(
+                        &mut k,
+                        &model.vector_row(&format!("{prefix}.attn_k.bias"), 0)?,
+                    )?;
+                    let mut v = model.matvec(&format!("{prefix}.attn_v.weight"), attn_input)?;
+                    add_bias(
+                        &mut v,
+                        &model.vector_row(&format!("{prefix}.attn_v.bias"), 0)?,
+                    )?;
+                    rotate_heads(
+                        &model.rope,
+                        &mut q,
+                        pos,
+                        cfg.attention_heads,
+                        cfg.attention_key_length,
+                    );
+                    rotate_heads(
+                        &model.rope,
+                        &mut k,
+                        pos,
+                        cfg.attention_kv_heads,
+                        cfg.attention_key_length,
+                    );
+                    Ok((i, q, k, v, Vec::new()))
+                },
+            )
+            .collect::<Result<Vec<_>>>()?;
+        let mut qs = vec![Vec::new(); n];
+        for (i, q, k, v, _) in projected_inputs {
             let pos = base + i;
-            let residual = x.clone();
-            let attn_input = &attn_inputs[i];
-            let mut q = model.matvec(&format!("{prefix}.attn_q.weight"), attn_input)?;
-            add_bias(
-                &mut q,
-                &model.vector_row(&format!("{prefix}.attn_q.bias"), 0)?,
-            )?;
-            let mut k = model.matvec(&format!("{prefix}.attn_k.weight"), attn_input)?;
-            add_bias(
-                &mut k,
-                &model.vector_row(&format!("{prefix}.attn_k.bias"), 0)?,
-            )?;
-            let mut v = model.matvec(&format!("{prefix}.attn_v.weight"), attn_input)?;
-            add_bias(
-                &mut v,
-                &model.vector_row(&format!("{prefix}.attn_v.bias"), 0)?,
-            )?;
-            rotate_heads(
-                &model.rope,
-                &mut q,
-                pos,
-                cfg.attention_heads,
-                cfg.attention_key_length,
-            );
-            rotate_heads(
-                &model.rope,
-                &mut k,
-                pos,
-                cfg.attention_kv_heads,
-                cfg.attention_key_length,
-            );
             write_kv(session, layer, pos, cfg, &k, &v);
-            let sinks = model.vector_row(&format!("{prefix}.attn_sinks.weight"), 0)?;
-            let attn_out = attention(model, session, layer, pos, &q, &sinks)?;
-            let mut projected = model.matvec(&format!("{prefix}.attn_output.weight"), &attn_out)?;
-            add_bias(
-                &mut projected,
-                &model.vector_row(&format!("{prefix}.attn_output.bias"), 0)?,
-            )?;
-            for (dst, (a, b)) in x.iter_mut().zip(residual.iter().zip(projected.iter())) {
+            qs[i] = q;
+        }
+        let sinks = model.vector_row(&format!("{prefix}.attn_sinks.weight"), 0)?;
+        let attn_outputs = (0..n)
+            .into_par_iter()
+            .map(|i| -> Result<Vec<f32>> {
+                let pos = base + i;
+                let attn_out = attention(model, session, layer, pos, &qs[i], &sinks)?;
+                let mut projected =
+                    model.matvec(&format!("{prefix}.attn_output.weight"), &attn_out)?;
+                add_bias(
+                    &mut projected,
+                    &model.vector_row(&format!("{prefix}.attn_output.bias"), 0)?,
+                )?;
+                Ok(projected)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (i, x) in xs.iter_mut().enumerate() {
+            let residual = x.clone();
+            for (dst, (a, b)) in x
+                .iter_mut()
+                .zip(residual.iter().zip(attn_outputs[i].iter()))
+            {
                 *dst = a + b;
             }
         }

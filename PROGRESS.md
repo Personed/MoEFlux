@@ -113,3 +113,7 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - Async pipelined prefetch experiment: negative (0.60 tok/s), reverted; sync burst prefetch superior in the capped regime. Negative iteration recorded per contract.
 - Cache capacity confirmed as dominant lever; measured disk traffic 0.80 GB/token at 9GiB vs 0.83 predicted by the LRU trace simulation — the cache model is quantitatively validated against reality.
 - Quality parity (P5.5): top-5 logit sets identical to llama.cpp on all 5 held-out prompts; argmax 4/5 (near-tie noise). O_DIRECT streaming: page-cache-free accounting. `scripts/target-validation.sh` ready for the qualifying machine.
+
+## 2026-12-09 (14) — prefill attention parallelized (~3x prefill speedup)
+
+- Position-parallel attention in batched prefill: q/k/v projections and attention execute per-position in parallel with causality preserved (all KV writes ordered before any attention read). Baseline tokens exact. 28-token prompt prefill 4.19 tok/s vs ~1.1-1.4 before — closes most of the measured 2.8x prefill gap vs llama.cpp. Decode path unaffected (single position).
