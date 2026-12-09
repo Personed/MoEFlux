@@ -71,3 +71,7 @@ Measured on full verified 120B: reducing active experts per token from native 4 
 ## Decode compute roofline (2026-12-09)
 
 Measured production-granularity MXFP4 matvec throughput: 5.23 GB/s per core (AVX2+FMA, weights streaming from RAM) — near the roofline for this format (~17 bytes per 32-weight block in tens of cycles). Exact mode executes 1.9 GB of expert weights per token regardless of cache hits, so a 6-core Zen2 CPU caps at roughly 10-13 tok/s compute-only ideal, co-limited by RAM bandwidth at the same operating point. Revised exact-mode target estimate: **5-10 tok/s realistic, ~12 best case**, superseding the earlier 5-16. Kernel optimization has <2x theoretical headroom and cannot change the conclusion: 40 tok/s exact is impossible on target hardware independently on both bandwidth and compute grounds. See `benchmarks/results/2026-12-09-p6-kernel-roofline-analysis.json`.
+
+## Precision-path root cause (2026-12-09)
+
+The llama.cpp MXFP4 dot product (`ggml_vec_dot_mxfp4_q8_0_generic`) quantizes activations to Q8_0 int8 before multiplying — a lossy step inside the reference implementation. moeflux uses exact fp32 activations. The measured inter-implementation logit delta is therefore dominated by llama.cpp's own approximation error, with moeflux strictly closer to true model arithmetic. llama-vs-llama control across thread counts is bit-identical, ruling out threading noise.

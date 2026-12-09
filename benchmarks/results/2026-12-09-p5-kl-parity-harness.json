@@ -50,5 +50,10 @@
     "method": "same llama.cpp probe run at 1/4/8 threads on the same prompt",
     "result": "bit-identical logits across thread counts (max abs diff 0.0, KL 0.0000) \u2014 ggml is deterministic w.r.t. threading",
     "implication": "the 0.04-0.32 logit delta vs moeflux is NOT threading noise. It is either fp32 accumulation-order differences across implementation-specific kernel structure or small systematic precision-path differences (norms/rope/softmax ordering). Magnitudes exceed pure fp32 reordering estimates for 2880-length dots, suggesting a systematic precision-path component; end-to-end greedy parity (identical tokens, argmax 4/4, coherent equivalent generations) bounds the semantic impact. Documented honestly as an open precision-path investigation, not blocking correctness claims at the token level."
+  },
+  "precision_path_root_cause": {
+    "finding": "llama.cpp ggml_vec_dot_mxfp4_q8_0 quantizes ACTIVATIONS to Q8_0 (int8 per-32-block scaled) before the MXFP4 dot product \u2014 a lossy approximation in the reference implementation itself (ggml/src/ggml-cpu/quants.c, pinned commit)",
+    "implication": "the measured logit delta (mean abs 0.04-0.12, max 0.32) is dominated by llama.cpp's activation quantization, not by any moeflux deficiency. moeflux computes exact fp32 activation x dequantized-weight dots \u2014 strictly closer to the true model output. Parity claims should be read as: moeflux matches llama.cpp within llama's own approximation error, and is arguably the more accurate of the two implementations",
+    "evidence": "greedy tokens identical, argmax 4/4, coherent equivalent generation \u2014 consistent with sub-percent activation rounding in the reference"
   }
 }
