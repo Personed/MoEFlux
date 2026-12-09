@@ -24,3 +24,14 @@ Execution-environment constraint: this Devin VM is not the target PC. It exposes
 2026-12-09 - P2 initial real-inference evidence: the full pinned 20B MXFP4 checkpoint (12,109,566,944 bytes, sha256 verified) now runs through the Rust GPT-OSS implementation on CPU. Implemented Q8_0 scalar/AVX2 kernels, tensor/config loading, GPT-OSS attention with sinks and sliding windows, YaRN/NeoX RoPE, top-4 softmax-weight MoE routing, SwiGLU-OAI, residuals, output head, tokenizer integration, greedy smoke generation and parallel row matvecs. For raw prompt `Hello, world!`, MoEFlux generated `[12263, 17045, 1402, 168394]` (text `\".\n\nAnswer:\n\n` plus a code fence token), and the pinned llama.cpp reference selects the same first greedy token and prints the same short continuation. This is real local 20B inference, but only a short smoke test on non-target hardware; it is not 120B evidence, not memory-capped and not qualifying throughput evidence.
 
 Next: quantify logit deltas against exact llama.cpp modes, implement batched prefill, packed expert-store writer/streaming cache, 120B split validation, Harmony/chat-template path, Vulkan probes and malformed GGUF fuzz fixtures. Do not interpret the 20B smoke result as target hardware performance.
+
+
+## 2026-12-09 (2) — P4/P5: bounded expert streaming validated; first real 120B inference
+
+**States: P4 implemented/validated CPU (VM); P5 partial validated CPU (VM); none target-validated; nothing qualifying.**
+
+- Implemented byte-bounded expert streaming in `moeflux-model`: positional `read_exact_at` from GGUF shards into `BoundedExpertCache` (default), with `--mmap-experts` opt-out. Exact expert bytes execute; no substitution.
+- Real inference evidence, 20B cache sweep (`benchmarks/results/2026-12-09-p4-expert-cache-sweep-20b.json`): identical greedy token sequences at every cache size; hit ratio 0 below one token working set (~1.27 GB), 0.60 at 2048 MiB, 0.71 at 4096 MiB; decode rose ~1.93 -> ~3.59 tok/s on this VM. Confirms cross-token expert locality, the core streaming hypothesis.
+- Checkpoints: both 120B shards (63.4 GB total) downloaded, sha256-verified against pinned manifest; GGUF parsed: 687 tensors, 108 expert spans, 60.9 GB indexed expert bytes, 36 blocks x 128 experts x top-4 (`benchmarks/results/2026-12-09-p5-120b-checkpoint-validation.json`).
+- First real 120B inference (`benchmarks/results/2026-12-09-p5-120b-first-inference-smoke.json`): full two-shard model executed end-to-end in Rust with bounded streaming cache on the VM; first greedy token 12263 matches the 20B probe and llama.cpp. **This is a correctness smoke, not throughput evidence, not memory-capped, not target hardware.**
+- Not yet: llama.cpp 120B parity, batched prefill, memory-cap enforcement, Vulkan, target hardware.

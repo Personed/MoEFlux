@@ -1,14 +1,126 @@
 use crate::{rope::YarnRope, GptOssConfig};
-use moeflux_core::{MoefluxError, QuantType, Result};
+use moeflux_cache::{BoundedExpertCache, CacheMetrics, ExpertLease};
+use moeflux_core::{ExpertKey, MoefluxError, QuantType, Result};
 use moeflux_format::{GgufFile, GgufShardSet, TensorInfo};
 use moeflux_kernels::{dequantize_row_mxfp4, dequantize_row_q8_0, dot_mxfp4_f32, dot_q8_0_f32};
 use rayon::prelude::*;
-use std::path::Path;
+use std::fs::File;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub struct GptOssModel {
     shards: GgufShardSet,
     pub config: GptOssConfig,
     rope: YarnRope,
+    expert_backend: ExpertBackend,
+}
+
+enum ExpertBackend {
+    Mmap,
+    Streaming(StreamingExpertStore),
+}
+
+/// Exact quantized expert loader backed by positional file reads and a byte-bounded cache.
+/// It never substitutes or predicts experts; every miss loads the originally selected expert bytes.
+pub struct StreamingExpertStore {
+    files: Vec<File>,
+    cache: BoundedExpertCache,
+    model_fingerprint: String,
+    fetch_lock: Mutex<()>,
+}
+
+impl StreamingExpertStore {
+    pub fn open(paths: &[PathBuf], capacity_bytes: usize) -> Result<Self> {
+        let files = paths
+            .iter()
+            .map(File::open)
+            .collect::<std::io::Result<Vec<_>>>()?;
+        Ok(Self {
+            files,
+            cache: BoundedExpertCache::new(capacity_bytes),
+            model_fingerprint: paths
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join("|"),
+            fetch_lock: Mutex::new(()),
+        })
+    }
+
+    pub fn cache_metrics(&self) -> CacheMetrics {
+        self.cache.metrics()
+    }
+
+    pub fn resident_bytes(&self) -> usize {
+        self.cache.resident_bytes()
+    }
+
+    fn expert_matrix(
+        &self,
+        file_index: usize,
+        tensor: &TensorInfo,
+        expert: usize,
+    ) -> Result<(ExpertLease, std::sync::Arc<[u8]>)> {
+        let input_len = tensor.dimensions[0] as usize;
+        let output_len = tensor.dimensions[1] as usize;
+        let row_bytes = tensor.quant_type.byte_len(input_len as u64)? as usize;
+        let expert_len = row_bytes
+            .checked_mul(output_len)
+            .ok_or_else(|| MoefluxError::InvalidFormat("expert byte length overflow".into()))?;
+        let layer = tensor
+            .name
+            .strip_prefix("blk.")
+            .and_then(|rest| rest.split('.').next())
+            .and_then(|part| part.parse::<u32>().ok())
+            .unwrap_or(0);
+        let key = ExpertKey {
+            model_fingerprint: self.model_fingerprint.clone(),
+            layer,
+            expert: expert as u32,
+            quant: format!("{:?}:{}", tensor.quant_type, tensor.name),
+        };
+        let _guard = self.fetch_lock.lock().expect("expert fetch mutex poisoned");
+        let lease = if self.cache.get(&key).is_some() {
+            self.cache.pin(&key)?
+        } else {
+            let mut bytes = vec![0_u8; expert_len];
+            let offset =
+                tensor
+                    .data_offset
+                    .checked_add((expert as u64).checked_mul(expert_len as u64).ok_or_else(
+                        || MoefluxError::InvalidFormat("expert offset overflow".into()),
+                    )?)
+                    .ok_or_else(|| MoefluxError::InvalidFormat("expert offset overflow".into()))?;
+            let file = self.files.get(file_index).ok_or_else(|| {
+                MoefluxError::InvalidFormat(format!("expert file index {file_index} out of range"))
+            })?;
+            read_exact_at(file, &mut bytes, offset)?;
+            self.cache.record_miss_bytes(expert_len as u64);
+            self.cache.insert(key.clone(), bytes.into())?;
+            self.cache.pin(&key)?
+        };
+        let bytes = lease.bytes().ok_or_else(|| {
+            MoefluxError::InvalidInput("pinned expert bytes missing from cache".into())
+        })?;
+        Ok((lease, bytes))
+    }
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> Result<()> {
+    file.read_exact_at(bytes, offset)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut clone = file.try_clone()?;
+    clone.seek(SeekFrom::Start(offset))?;
+    clone.read_exact(bytes)?;
+    Ok(())
 }
 
 pub struct GptOssSession {
@@ -48,9 +160,51 @@ impl GptOssModel {
             shards,
             config,
             rope,
+            expert_backend: ExpertBackend::Mmap,
         };
         model.validate_required_tensors()?;
         Ok(model)
+    }
+
+    pub fn open_streaming_experts(
+        paths: &[impl AsRef<Path>],
+        cache_capacity_bytes: usize,
+    ) -> Result<Self> {
+        let pathbufs = paths
+            .iter()
+            .map(|path| path.as_ref().to_path_buf())
+            .collect::<Vec<_>>();
+        let shards = GgufShardSet::open(&pathbufs)?;
+        let config = GptOssConfig::from_gguf(&shards.files()[0])?;
+        let rope = YarnRope::gpt_oss(
+            config.attention_key_length,
+            config.rope_original_context_length,
+            config.rope_frequency_base,
+            config.rope_scaling_factor,
+        );
+        let streaming = StreamingExpertStore::open(&pathbufs, cache_capacity_bytes)?;
+        let model = Self {
+            shards,
+            config,
+            rope,
+            expert_backend: ExpertBackend::Streaming(streaming),
+        };
+        model.validate_required_tensors()?;
+        Ok(model)
+    }
+
+    pub fn expert_cache_metrics(&self) -> Option<CacheMetrics> {
+        match &self.expert_backend {
+            ExpertBackend::Mmap => None,
+            ExpertBackend::Streaming(store) => Some(store.cache_metrics()),
+        }
+    }
+
+    pub fn expert_cache_resident_bytes(&self) -> Option<usize> {
+        match &self.expert_backend {
+            ExpertBackend::Mmap => None,
+            ExpertBackend::Streaming(store) => Some(store.resident_bytes()),
+        }
     }
 
     fn validate_required_tensors(&self) -> Result<()> {
@@ -86,11 +240,16 @@ impl GptOssModel {
     }
 
     fn tensor_entry(&self, name: &str) -> Result<(&GgufFile, &TensorInfo)> {
+        let (_, file, tensor) = self.tensor_entry_indexed(name)?;
+        Ok((file, tensor))
+    }
+
+    fn tensor_entry_indexed(&self, name: &str) -> Result<(usize, &GgufFile, &TensorInfo)> {
         let (index, tensor) = self
             .shards
             .find_tensor(name)
             .ok_or_else(|| MoefluxError::InvalidFormat(format!("missing tensor {name}")))?;
-        Ok((&self.shards.files()[index], tensor))
+        Ok((index, &self.shards.files()[index], tensor))
     }
 
     pub fn tensor_dimensions(&self, name: &str) -> Result<Vec<u64>> {
@@ -110,8 +269,16 @@ impl GptOssModel {
     }
 
     fn expert_matvec(&self, name: &str, expert: usize, input: &[f32]) -> Result<Vec<f32>> {
-        let (file, tensor) = self.tensor_entry(name)?;
-        expert_matvec(file, tensor, expert, input)
+        let (file_index, file, tensor) = self.tensor_entry_indexed(name)?;
+        match &self.expert_backend {
+            ExpertBackend::Mmap => expert_matvec(file, tensor, expert, input),
+            ExpertBackend::Streaming(store) => {
+                let (lease, bytes) = store.expert_matrix(file_index, tensor, expert)?;
+                let output = expert_matvec_packed(tensor, &bytes, input);
+                drop(lease);
+                output
+            }
+        }
     }
 
     fn vector_row(&self, name: &str, row: usize) -> Result<Vec<f32>> {
@@ -418,6 +585,24 @@ fn expert_matvec(
     expert: usize,
     input: &[f32],
 ) -> Result<Vec<f32>> {
+    validate_expert_tensor(tensor, expert, input.len())?;
+    let input_len = tensor.dimensions[0] as usize;
+    let outputs = tensor.dimensions[1] as usize;
+    let row_bytes = tensor.quant_type.byte_len(input_len as u64)? as usize;
+    let expert_len = row_bytes
+        .checked_mul(outputs)
+        .ok_or_else(|| MoefluxError::InvalidFormat("expert byte length overflow".into()))?;
+    let start = expert
+        .checked_mul(expert_len)
+        .ok_or_else(|| MoefluxError::InvalidFormat("expert byte offset overflow".into()))?;
+    let all_bytes = file.tensor_bytes(tensor)?;
+    let bytes = all_bytes.get(start..start + expert_len).ok_or_else(|| {
+        MoefluxError::InvalidFormat(format!("{} expert range out of bounds", tensor.name))
+    })?;
+    expert_matvec_packed(tensor, bytes, input)
+}
+
+fn validate_expert_tensor(tensor: &TensorInfo, expert: usize, input_len: usize) -> Result<()> {
     if tensor.dimensions.len() != 3 {
         return Err(MoefluxError::InvalidFormat(format!(
             "{} is not a three-dimensional expert tensor",
@@ -430,24 +615,32 @@ fn expert_matvec(
             tensor.name, tensor.dimensions[2]
         )));
     }
-    let input_len = tensor.dimensions[0] as usize;
-    if input_len != input.len() {
+    if tensor.dimensions[0] as usize != input_len {
         return Err(MoefluxError::InvalidFormat(format!(
             "{} input width {} does not match {}",
-            tensor.name,
-            input_len,
-            input.len()
+            tensor.name, tensor.dimensions[0], input_len
         )));
     }
+    Ok(())
+}
+
+fn expert_matvec_packed(tensor: &TensorInfo, bytes: &[u8], input: &[f32]) -> Result<Vec<f32>> {
+    validate_expert_tensor(tensor, 0, input.len())?;
+    let input_len = tensor.dimensions[0] as usize;
     let outputs = tensor.dimensions[1] as usize;
     let row_bytes = tensor.quant_type.byte_len(input_len as u64)? as usize;
-    let rows_per_expert = outputs;
-    let bytes = file.tensor_bytes(tensor)?;
-    (0..rows_per_expert)
+    if bytes.len() != row_bytes * outputs {
+        return Err(MoefluxError::InvalidFormat(format!(
+            "{} packed expert length {} does not match expected {}",
+            tensor.name,
+            bytes.len(),
+            row_bytes * outputs
+        )));
+    }
+    (0..outputs)
         .into_par_iter()
         .map(|row| {
-            let row_index = expert * rows_per_expert + row;
-            let start = row_index
+            let start = row
                 .checked_mul(row_bytes)
                 .ok_or_else(|| MoefluxError::InvalidFormat("expert row byte overflow".into()))?;
             let row_bytes_slice = bytes.get(start..start + row_bytes).ok_or_else(|| {

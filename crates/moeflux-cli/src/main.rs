@@ -47,6 +47,10 @@ enum Command {
         max_positions: usize,
         #[arg(long)]
         no_add_bos: bool,
+        #[arg(long, default_value_t = 512)]
+        expert_cache_mib: usize,
+        #[arg(long)]
+        mmap_experts: bool,
     },
     /// Execute real single-token forward passes through a local GPT-OSS GGUF checkpoint.
     /// This is a numerical smoke/parity path, not a generation-throughput benchmark.
@@ -106,6 +110,8 @@ fn run() -> Result<()> {
             max_new_tokens,
             max_positions,
             no_add_bos,
+            expert_cache_mib,
+            mmap_experts,
         } => generate_smoke(
             &model,
             &tokenizer,
@@ -113,6 +119,8 @@ fn run() -> Result<()> {
             max_new_tokens,
             max_positions,
             no_add_bos,
+            expert_cache_mib,
+            mmap_experts,
         )?,
         Command::ForwardSmoke {
             model,
@@ -152,9 +160,14 @@ struct GenerateSmokeReport {
     stopped_at_eos: bool,
     final_prompt_logits_fnv1a64: String,
     final_prompt_top_logits: Vec<TopLogit>,
+    expert_backend: &'static str,
+    expert_cache_capacity_bytes: Option<usize>,
+    expert_cache_resident_bytes: Option<usize>,
+    expert_cache_metrics: Option<moeflux_cache::CacheMetrics>,
     caveat: &'static str,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn generate_smoke(
     paths: &[PathBuf],
     tokenizer_path: &PathBuf,
@@ -162,8 +175,14 @@ fn generate_smoke(
     max_new_tokens: usize,
     max_positions: usize,
     no_add_bos: bool,
+    expert_cache_mib: usize,
+    mmap_experts: bool,
 ) -> Result<()> {
-    let model = GptOssModel::open(paths)?;
+    let model = if mmap_experts {
+        GptOssModel::open(paths)?
+    } else {
+        GptOssModel::open_streaming_experts(paths, expert_cache_mib * 1024 * 1024)?
+    };
     let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path).map_err(|error| {
         MoefluxError::InvalidInput(format!(
             "failed to load tokenizer {}: {error}",
@@ -260,6 +279,10 @@ fn generate_smoke(
         stopped_at_eos,
         final_prompt_logits_fnv1a64: format!("{prompt_hash:016x}"),
         final_prompt_top_logits,
+        expert_backend: if mmap_experts { "mmap" } else { "streaming_bounded_cache" },
+        expert_cache_capacity_bytes: (!mmap_experts).then_some(expert_cache_mib * 1024 * 1024),
+        expert_cache_resident_bytes: model.expert_cache_resident_bytes(),
+        expert_cache_metrics: model.expert_cache_metrics(),
         caveat: "short greedy smoke path on non-target hardware; token-by-token prefill is correctness-oriented and not a qualifying throughput benchmark",
     };
     println!(

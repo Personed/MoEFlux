@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p5-120b-checkpoint-download-hash-and-gguf-validation",
+  "timestamp_utc": "2026-12-09T05:34:19Z",
+  "commit": "48e7978-plus-uncommitted-streaming-cache",
+  "hypothesis": "The pinned two-shard 120B GPT-OSS MXFP4 checkpoint can be obtained intact and parsed as a bounded split GGUF tensor/expert store without executing untrusted model code.",
+  "result_type": "checkpoint_validation",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "checkpoint": {
+    "repository": "bartowski/kldzj_gpt-oss-120b-heretic-v2-GGUF",
+    "revision": "052a858e93be93ec15bf51275421dd9ade27381f",
+    "shards": [
+      {
+        "path": "benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00001-of-00002.gguf",
+        "bytes": 39815567712,
+        "sha256": "f04dc7f69cf248b6a8d082b621002a93914330aa2e747b8bfde5c8db57e8d3bd",
+        "sha256_verified": true
+      },
+      {
+        "path": "benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00002-of-00002.gguf",
+        "bytes": 23571779104,
+        "sha256": "08ff2a257f42118382353f69b765a6301f8a02b5db3cf99e28458f332145ef1c",
+        "sha256_verified": true
+      }
+    ],
+    "total_bytes": 63387346816
+  },
+  "tokenizer": {
+    "official_20b_sha256": "0614fe83cadab421296e664e1f48f4261fa8fef6e03e63bb75c20f38e37d07d3",
+    "official_120b_sha256": "0614fe83cadab421296e664e1f48f4261fa8fef6e03e63bb75c20f38e37d07d3",
+    "files_identical": true
+  },
+  "gguf_validation": {
+    "files": 2,
+    "tensor_count": 687,
+    "expert_span_count": 108,
+    "total_indexed_expert_weight_bytes": 60914073600,
+    "selected_metadata": {
+      "general.architecture": {
+        "type": "String",
+        "value": "gpt-oss"
+      },
+      "general.file_type": {
+        "type": "U32",
+        "value": 38
+      },
+      "general.name": {
+        "type": "String",
+        "value": "Gpt Oss 120b Heretic v2"
+      },
+      "gpt-oss.attention.head_count": {
+        "type": "U32",
+        "value": 64
+      },
+      "gpt-oss.attention.head_count_kv": {
+        "type": "U32",
+        "value": 8
+      },
+      "gpt-oss.attention.sliding_window": {
+        "type": "U32",
+        "value": 128
+      },
+      "gpt-oss.block_count": {
+        "type": "U32",
+        "value": 36
+      },
+      "gpt-oss.embedding_length": {
+        "type": "U32",
+        "value": 2880
+      },
+      "gpt-oss.expert_count": {
+        "type": "U32",
+        "value": 128
+      },
+      "gpt-oss.expert_used_count": {
+        "type": "U32",
+        "value": 4
+      }
+    },
+    "expert_spans_preview": [
+      {
+        "bytes_per_expert": 4406400,
+        "component": "Gate",
+        "elements_per_expert": 8294400,
+        "expert_count": 128,
+        "file_index": 0,
+        "layer": 0,
+        "quant_type": "Mxfp4",
+        "tensor_name": "blk.0.ffn_gate_exps.weight",
+        "tensor_offset": 1838890336
+      },
+      {
+        "bytes_per_expert": 4406400,
+        "component": "Up",
+        "elements_per_expert": 8294400,
+        "expert_count": 128,
+        "file_index": 0,
+        "layer": 0,
+        "quant_type": "Mxfp4",
+        "tensor_name": "blk.0.ffn_up_exps.weight",
+        "tensor_offset": 2405859168
+      },
+      {
+        "bytes_per_expert": 4406400,
+        "component": "Down",
+        "elements_per_expert": 8294400,
+        "expert_count": 128,
+        "file_index": 0,
+        "layer": 0,
+        "quant_type": "Mxfp4",
+        "tensor_name": "blk.0.ffn_down_exps.weight",
+        "tensor_offset": 1273396576
+      },
+      {
+        "bytes_per_expert": 4406400,
+        "component": "Gate",
+        "elements_per_expert": 8294400,
+        "expert_count": 128,
+        "file_index": 0,
+        "layer": 1,
+        "quant_type": "Mxfp4",
+        "tensor_name": "blk.1.ffn_gate_exps.weight",
+        "tensor_offset": 3565102944
+      },
+      {
+        "bytes_per_expert": 4406400,
+        "component": "Up",
+        "elements_per_expert": 8294400,
+        "expert_count": 128,
+        "file_index": 0,
+        "layer": 1,
+        "quant_type": "Mxfp4",
+        "tensor_name": "blk.1.ffn_up_exps.weight",
+        "tensor_offset": 4132071776
+      },
+      {
+        "bytes_per_expert": 4406400,
+        "component": "Down",
+        "elements_per_expert": 8294400,
+        "expert_count": 128,
+        "file_index": 0,
+        "layer": 1,
+        "quant_type": "Mxfp4",
+        "tensor_name": "blk.1.ffn_down_exps.weight",
+        "tensor_offset": 2999609184
+      }
+    ]
+  },
+  "limitations": [
+    "Checkpoint integrity and structure are validated, but this artifact alone is not inference and not target hardware validation."
+  ]
+}

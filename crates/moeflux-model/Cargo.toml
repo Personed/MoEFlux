@@ -7,6 +7,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+moeflux-cache = { path = "../moeflux-cache" }
 moeflux-core = { path = "../moeflux-core" }
 moeflux-format = { path = "../moeflux-format" }
 moeflux-kernels = { path = "../moeflux-kernels" }
