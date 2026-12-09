@@ -172,6 +172,7 @@ struct ExpertSpan {
     bytes: u64,
     rows: usize,
     cols: usize,
+    kind: u8, // 0=q4k, 1=q6k
 }
 
 pub struct Qwen3MoeSession {
@@ -255,10 +256,10 @@ impl Qwen3MoeModel {
                 router: dense(&format!("{p}.ffn_gate_inp.weight"))?,
             });
             let mut spans = Vec::new();
-            for (suffix, _component_kind) in [
-                ("ffn_gate_exps.weight", 0u8),
-                ("ffn_up_exps.weight", 0u8),
-                ("ffn_down_exps.weight", 1u8),
+            for suffix in [
+                "ffn_gate_exps.weight",
+                "ffn_up_exps.weight",
+                "ffn_down_exps.weight",
             ] {
                 let name = format!("{p}.{suffix}");
                 let tensor = gguf
@@ -270,12 +271,22 @@ impl Qwen3MoeModel {
                 let experts = tensor.dimensions[2] as usize;
                 debug_assert_eq!(experts, config.expert_count);
                 let per_expert = tensor.byte_len / experts as u64;
+                let kind = match tensor.quant_type {
+                    QuantType::Q4_K => 0u8,
+                    QuantType::Q6_K => 1u8,
+                    other => {
+                        return Err(MoefluxError::InvalidFormat(format!(
+                            "unsupported expert quant {other:?} in {name}"
+                        )))
+                    }
+                };
                 spans.push((
                     ExpertSpan {
                         offset: tensor.data_offset,
                         bytes: per_expert,
                         rows,
                         cols,
+                        kind,
                     },
                     experts,
                 ));
@@ -438,15 +449,27 @@ impl Qwen3MoeModel {
             let span_d = self.expert_spans[layer][2];
             let mut gate = vec![0f32; span_g.rows];
             let mut up = vec![0f32; span_u.rows];
-            q4k_matvec_par(&gate_bytes, span_g.rows, span_g.cols, input, &mut gate);
-            q4k_matvec_par(&up_bytes, span_u.rows, span_u.cols, input, &mut up);
+            for (bytes, span, out) in [
+                (&gate_bytes, span_g, &mut gate),
+                (&up_bytes, span_u, &mut up),
+            ] {
+                if span.kind == 1 {
+                    q6k_matvec_par(bytes, span.rows, span.cols, input, out);
+                } else {
+                    q4k_matvec_par(bytes, span.rows, span.cols, input, out);
+                }
+            }
             let mut hidden = vec![0f32; span_g.rows];
             for i in 0..hidden.len() {
                 let g = gate[i];
                 hidden[i] = (g / (1.0 + (-g).exp())) * up[i];
             }
             let mut down = vec![0f32; span_d.rows];
-            q6k_matvec_par(&down_bytes, span_d.rows, span_d.cols, &hidden, &mut down);
+            if span_d.kind == 1 {
+                q6k_matvec_par(&down_bytes, span_d.rows, span_d.cols, &hidden, &mut down);
+            } else {
+                q4k_matvec_par(&down_bytes, span_d.rows, span_d.cols, &hidden, &mut down);
+            }
             for (o, d) in out.iter_mut().zip(&down) {
                 *o += weight * d;
             }
