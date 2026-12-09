@@ -1,4 +1,6 @@
 pub mod mxfp4;
+pub mod q4k;
+pub mod q6k;
 pub mod q8_0;
 
 pub use mxfp4::{
