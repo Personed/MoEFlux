@@ -150,9 +150,11 @@ impl StreamingExpertStore {
         let mut bytes = vec![0_u8; expert_len];
         let offset = tensor
             .data_offset
-            .checked_add((expert as u64).checked_mul(expert_len as u64).ok_or_else(
-                || MoefluxError::InvalidFormat("expert offset overflow".into()),
-            )?)
+            .checked_add(
+                (expert as u64)
+                    .checked_mul(expert_len as u64)
+                    .ok_or_else(|| MoefluxError::InvalidFormat("expert offset overflow".into()))?,
+            )
             .ok_or_else(|| MoefluxError::InvalidFormat("expert offset overflow".into()))?;
         let file = self.files.get(file_index).ok_or_else(|| {
             MoefluxError::InvalidFormat(format!("expert file index {file_index} out of range"))
@@ -288,9 +290,10 @@ impl GptOssModel {
                 }
             }
         }
-        jobs.into_par_iter().for_each(|(file_index, tensor, expert)| {
-            let _ = store.prefetch(file_index, tensor, expert);
-        });
+        jobs.into_par_iter()
+            .for_each(|(file_index, tensor, expert)| {
+                let _ = store.prefetch(file_index, tensor, expert);
+            });
     }
 
     fn validate_required_tensors(&self) -> Result<()> {
@@ -597,7 +600,10 @@ fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<(Vec<f32>, Ve
         .map(|(_, value)| (*value - max_logit).exp())
         .sum::<f32>();
 
-    let selected_experts = selected.iter().map(|(expert, _)| *expert).collect::<Vec<_>>();
+    let selected_experts = selected
+        .iter()
+        .map(|(expert, _)| *expert)
+        .collect::<Vec<_>>();
     model.prefetch_experts(layer, &selected_experts);
 
     let mut output = vec![0.0_f32; cfg.embedding_length];

@@ -1,0 +1,63 @@
+#version 450
+
+// MXFP4 quantized matrix-vector product, correctness-first scalar-per-row version.
+// Each invocation computes one output row: dot(packed_row, input).
+// MXFP4 block: 17 bytes = 1 E8M0 scale byte + 16 nibble-pair bytes for 32 values.
+// Byte j low nibble -> element j, high nibble -> element j + 16.
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) readonly buffer Weights { uint weights[]; };
+layout(set = 0, binding = 1) readonly buffer Input { float input_vec[]; };
+layout(set = 0, binding = 2) writeonly buffer Output { float output_vec[]; };
+
+layout(push_constant) uniform Params {
+    uint rows;
+    uint input_len;   // number of f32 input elements per row (multiple of 32)
+    uint row_stride;  // bytes per row = (input_len / 32) * 17
+    uint pad;
+} params;
+
+// Doubled E2M1 values identical to ggml kvalues_fp4; paired with the half-scaled
+// E8M0 exponent below so the products match the CPU oracle exactly.
+const float kvalues[16] = float[](
+    0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0,
+    0.0, -1.0, -2.0, -3.0, -4.0, -6.0, -8.0, -12.0
+);
+
+float e8m0_to_f32_half(uint x) {
+    // Half-scaled E8M0 identical to the ggml/CPU-oracle bit construction.
+    if (x < 2u) {
+        return uintBitsToFloat(0x00200000u << x);
+    }
+    return uintBitsToFloat((x - 1u) << 23);
+}
+
+uint read_byte(uint byte_index) {
+    uint word = weights[byte_index >> 2];
+    uint shift = (byte_index & 3u) << 3;
+    return (word >> shift) & 0xffu;
+}
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row >= params.rows) { return; }
+    uint blocks = params.input_len / 32u;
+    uint row_start = row * params.row_stride;
+    float acc = 0.0;
+    for (uint blk = 0u; blk < blocks; ++blk) {
+        uint block_start = row_start + blk * 17u;
+        float scale = e8m0_to_f32_half(read_byte(block_start));
+        uint base = blk * 32u;
+        float block_acc = 0.0;
+        for (uint j = 0u; j < 16u; ++j) {
+            uint byte_val = read_byte(block_start + 1u + j);
+            uint lo = byte_val & 0x0fu;
+            uint hi = (byte_val >> 4) & 0x0fu;
+            block_acc += kvalues[lo] * input_vec[base + j];
+            block_acc += kvalues[hi] * input_vec[base + j + 16u];
+        }
+        acc += block_acc * scale;
+    }
+    output_vec[row] = acc;
+}

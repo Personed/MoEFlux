@@ -1,0 +1,13 @@
+[package]
+name = "moeflux-vulkan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+moeflux-core = { path = "../moeflux-core" }
+ash = "0.38"
+serde.workspace = true
+
+[dev-dependencies]
+moeflux-kernels = { path = "../moeflux-kernels" }

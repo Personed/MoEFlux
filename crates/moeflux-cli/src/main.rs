@@ -223,6 +223,7 @@ fn generate_smoke(
     }
 
     let mut session = model.new_session(max_positions);
+    session.record_routing = true;
     let prefill_start = Instant::now();
     let mut logits = Vec::new();
     for token in &tokens {
@@ -272,48 +273,52 @@ fn generate_smoke(
         .map_err(|error| MoefluxError::InvalidInput(format!("tokenizer decode failed: {error}")))?;
     let generated_len = generated.len();
     let layers = model.config.block_count;
-    let routing_stats = if session.routing_log.len() >= layers * 2
-        && session.routing_log.len() % layers == 0
-    {
-        let forwards = session.routing_log.len() / layers;
-        let width = session.routing_log[0].len();
-        let mut overlaps = Vec::new();
-        let mut usage = vec![0_usize; model.config.expert_count * layers];
-        for token_layers in session.routing_log.chunks(layers) {
-            for (layer, experts) in token_layers.iter().enumerate() {
-                for &expert in experts {
-                    if expert < model.config.expert_count {
-                        usage[layer * model.config.expert_count + expert] += 1;
+    let routing_stats =
+        if session.routing_log.len() >= layers * 2 && session.routing_log.len() % layers == 0 {
+            let forwards = session.routing_log.len() / layers;
+            let width = session.routing_log[0].len();
+            let mut overlaps = Vec::new();
+            let mut usage = vec![0_usize; model.config.expert_count * layers];
+            for token_layers in session.routing_log.chunks(layers) {
+                for (layer, experts) in token_layers.iter().enumerate() {
+                    for &expert in experts {
+                        if expert < model.config.expert_count {
+                            usage[layer * model.config.expert_count + expert] += 1;
+                        }
                     }
                 }
             }
-        }
-        for pair in session.routing_log.chunks(layers).collect::<Vec<_>>().windows(2) {
-            for layer in 0..layers {
-                let a = &pair[0][layer];
-                let b = &pair[1][layer];
-                let shared = a.iter().filter(|expert| b.contains(expert)).count();
-                overlaps.push(shared);
+            for pair in session
+                .routing_log
+                .chunks(layers)
+                .collect::<Vec<_>>()
+                .windows(2)
+            {
+                for layer in 0..layers {
+                    let a = &pair[0][layer];
+                    let b = &pair[1][layer];
+                    let shared = a.iter().filter(|expert| b.contains(expert)).count();
+                    overlaps.push(shared);
+                }
             }
-        }
-        let mean_overlap = if overlaps.is_empty() {
-            0.0
+            let mean_overlap = if overlaps.is_empty() {
+                0.0
+            } else {
+                overlaps.iter().sum::<usize>() as f64 / overlaps.len() as f64
+            };
+            let max_overlap = overlaps.iter().copied().max().unwrap_or(0);
+            let used = usage.iter().filter(|count| **count > 0).count();
+            Some(RoutingStats {
+                forwards,
+                layers,
+                experts_per_layer: width,
+                mean_adjacent_token_shared_experts: mean_overlap,
+                max_adjacent_token_shared_experts: max_overlap,
+                unique_expert_fraction: used as f64 / (layers * model.config.expert_count) as f64,
+            })
         } else {
-            overlaps.iter().sum::<usize>() as f64 / overlaps.len() as f64
+            None
         };
-        let max_overlap = overlaps.iter().copied().max().unwrap_or(0);
-        let used = usage.iter().filter(|count| **count > 0).count();
-        Some(RoutingStats {
-            forwards,
-            layers,
-            experts_per_layer: width,
-            mean_adjacent_token_shared_experts: mean_overlap,
-            max_adjacent_token_shared_experts: max_overlap,
-            unique_expert_fraction: used as f64 / (layers * model.config.expert_count) as f64,
-        })
-    } else {
-        None
-    };
     let report = GenerateSmokeReport {
         schema_version: 1,
         result_type: "greedy_generate_smoke",

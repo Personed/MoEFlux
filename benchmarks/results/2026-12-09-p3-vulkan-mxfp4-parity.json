@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p3-vulkan-mxfp4-matvec-oracle-parity",
+  "timestamp_utc": "2026-12-09T05:57:36Z",
+  "commit": "uncommitted",
+  "hypothesis": "A scalar-per-row SPIR-V compute shader reproduces the CPU MXFP4 dot oracle on any Vulkan 1.1 compute device.",
+  "result_type": "validated_cpu_software_vulkan",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "method": "moeflux-vulkan Mxfp4Matvec on lavapipe (Mesa software Vulkan) vs moeflux-kernels CPU oracle, 64 rows x 2880 inputs, weights packed by reference quantizer",
+  "max_abs_diff": 3.8146973e-06,
+  "findings": [
+    "GPU shader bit-layout (nibbles, half-scaled E8M0) matches ggml/CPU oracle; lavapipe correctness validation passes."
+  ],
+  "limitations": [
+    "Software Vulkan only; host-visible memory; one invocation per row (not performance-tuned); Polaris/RADV validation pending hardware."
+  ]
+}

@@ -35,3 +35,14 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - Checkpoints: both 120B shards (63.4 GB total) downloaded, sha256-verified against pinned manifest; GGUF parsed: 687 tensors, 108 expert spans, 60.9 GB indexed expert bytes, 36 blocks x 128 experts x top-4 (`benchmarks/results/2026-12-09-p5-120b-checkpoint-validation.json`).
 - First real 120B inference (`benchmarks/results/2026-12-09-p5-120b-first-inference-smoke.json`): full two-shard model executed end-to-end in Rust with bounded streaming cache on the VM; first greedy token 12263 matches the 20B probe and llama.cpp. **This is a correctness smoke, not throughput evidence, not memory-capped, not target hardware.**
 - Not yet: llama.cpp 120B parity, batched prefill, memory-cap enforcement, Vulkan, target hardware.
+
+
+## 2026-12-09 (3) — P5 correctness established; P3 Vulkan foundation; P6 locality measured
+
+**States: P5 validated CPU (VM, correctness smoke only); P3 implemented/validated software-Vulkan; P6 measurement started; nothing qualifying.**
+
+- 120B logit parity (`benchmarks/results/2026-12-09-p5-120b-logit-parity.json`): full-model top-20 logit set identical to pinned llama.cpp, top-5 order and greedy argmax identical, max abs diff 0.078 within characterized kernel-ordering noise. Natural-prompt generation produces coherent Rust code.
+- Routing locality on real 120B (`benchmarks/results/2026-12-09-p6-120b-routing-locality.json`): mean 1.21/4 experts shared between adjacent tokens, only 45.6% of expert slots touched over 49 forwards, ~9.2GB touched footprint — caching is confirmed as the central feasibility mechanism; footprint growth with sequence length is the key open question.
+- Vulkan P3 foundation: `moeflux-vulkan` crate — capability probe (Polaris-oriented), compute context with device selection, host-visible buffer/queue/dispatch primitives, MXFP4 matvec SPIR-V shader validated against CPU oracle on lavapipe, max abs diff 3.8e-6 (`benchmarks/results/2026-12-09-p3-vulkan-mxfp4-parity.json`). Shader committed precompiled; GLSL source included.
+- Parallel per-layer expert prefetch implemented (rayon) — correctness unchanged; throughput effect unmeasurable on VM because page cache hides real disk behavior.
+- Not yet: batched prefill, device-local VRAM residency, Q8 head shader, memory-cap enforcement, long-window locality, target hardware.

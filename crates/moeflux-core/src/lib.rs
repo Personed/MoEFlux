@@ -20,6 +20,8 @@ pub enum MoefluxError {
         expected: String,
         actual: String,
     },
+    #[error("backend error: {0}")]
+    Backend(String),
     #[error(transparent)]
     Io(#[from] io::Error),
 }
