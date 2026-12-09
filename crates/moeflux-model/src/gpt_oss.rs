@@ -647,11 +647,7 @@ impl GptOssModel {
 /// weights and routing as the sequential path; only arithmetic batching order changes.
 type BatchedMoeOutput = (Vec<Vec<f32>>, Vec<Vec<usize>>);
 
-fn moe_batched(
-    model: &GptOssModel,
-    layer: usize,
-    inputs: &[Vec<f32>],
-) -> Result<BatchedMoeOutput> {
+fn moe_batched(model: &GptOssModel, layer: usize, inputs: &[Vec<f32>]) -> Result<BatchedMoeOutput> {
     let cfg = &model.config;
     let prefix = format!("blk.{layer}");
     let n = inputs.len();

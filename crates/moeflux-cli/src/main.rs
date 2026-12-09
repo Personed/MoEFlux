@@ -55,6 +55,8 @@ enum Command {
         gpu_head: bool,
         #[arg(long)]
         no_batch_prefill: bool,
+        #[arg(long)]
+        routing_trace_out: Option<PathBuf>,
     },
     /// Execute real single-token forward passes through a local GPT-OSS GGUF checkpoint.
     /// This is a numerical smoke/parity path, not a generation-throughput benchmark.
@@ -123,6 +125,7 @@ fn run() -> Result<()> {
             mmap_experts,
             gpu_head,
             no_batch_prefill,
+            routing_trace_out,
         } => generate_smoke(
             &model,
             &tokenizer,
@@ -134,6 +137,7 @@ fn run() -> Result<()> {
             mmap_experts,
             gpu_head,
             no_batch_prefill,
+            routing_trace_out,
         )?,
         Command::ForwardSmoke {
             model,
@@ -293,6 +297,7 @@ fn generate_smoke(
     mmap_experts: bool,
     gpu_head: bool,
     no_batch_prefill: bool,
+    routing_trace_out: Option<PathBuf>,
 ) -> Result<()> {
     let model = if mmap_experts {
         GptOssModel::open(paths)?
@@ -385,6 +390,19 @@ fn generate_smoke(
         .decode(&generated, false)
         .map_err(|error| MoefluxError::InvalidInput(format!("tokenizer decode failed: {error}")))?;
     let generated_len = generated.len();
+    if let Some(trace_path) = &routing_trace_out {
+        let trace = serde_json::json!({
+            "schema_version": 1,
+            "result_type": "routing_trace",
+            "layers": model.config.block_count,
+            "expert_count": model.config.expert_count,
+            "routing_log": session.routing_log,
+        });
+        std::fs::write(
+            trace_path,
+            serde_json::to_string(&trace).expect("trace serialization"),
+        )?;
+    }
     let layers = model.config.block_count;
     let routing_stats =
         if session.routing_log.len() >= layers * 2 && session.routing_log.len() % layers == 0 {

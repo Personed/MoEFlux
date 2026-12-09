@@ -199,10 +199,11 @@ impl VulkanContext {
         let alloc_info = vk::MemoryAllocateInfo::default()
             .allocation_size(requirements.size)
             .memory_type_index(memory_type);
-        let memory = unsafe { self.device.allocate_memory(&alloc_info, None) }.map_err(|error| {
-            unsafe { self.device.destroy_buffer(buffer, None) };
-            MoefluxError::Backend(format!("device-local allocation failed: {error:?}"))
-        })?;
+        let memory =
+            unsafe { self.device.allocate_memory(&alloc_info, None) }.map_err(|error| {
+                unsafe { self.device.destroy_buffer(buffer, None) };
+                MoefluxError::Backend(format!("device-local allocation failed: {error:?}"))
+            })?;
         unsafe { self.device.bind_buffer_memory(buffer, memory, 0) }.map_err(|error| {
             unsafe {
                 self.device.destroy_buffer(buffer, None);
@@ -212,7 +213,10 @@ impl VulkanContext {
         })?;
         let staging = self.upload_buffer(bytes, vk::BufferUsageFlags::TRANSFER_SRC)?;
         let copy_result = self.run_compute(|command_buffer| unsafe {
-            let region = vk::BufferCopy::default().src_offset(0).dst_offset(0).size(size);
+            let region = vk::BufferCopy::default()
+                .src_offset(0)
+                .dst_offset(0)
+                .size(size);
             self.device
                 .cmd_copy_buffer(command_buffer, staging.buffer, buffer, &[region]);
         });
