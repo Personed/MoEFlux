@@ -252,16 +252,24 @@ pub struct GpuBuffer {
 
 /// MXFP4 matrix-vector product on GPU: output[row] = dot(packed_row, input).
 /// Correctness-first: one invocation per row; optimized tiled versions replace internals later.
-pub struct Mxfp4Matvec {
+pub struct QuantMatvec {
+    block_bytes: usize,
     pipeline: vk::Pipeline,
     pipeline_layout: vk::PipelineLayout,
     descriptor_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
 }
 
-impl Mxfp4Matvec {
-    pub fn new(ctx: &VulkanContext) -> Result<Self> {
-        let spirv = include_bytes!("../shaders/mxfp4_matvec.spv");
+impl QuantMatvec {
+    pub fn new_mxfp4(ctx: &VulkanContext) -> Result<Self> {
+        Self::new(ctx, include_bytes!("../shaders/mxfp4_matvec.spv"), 17)
+    }
+
+    pub fn new_q8_0(ctx: &VulkanContext) -> Result<Self> {
+        Self::new(ctx, include_bytes!("../shaders/q8_0_matvec.spv"), 34)
+    }
+
+    pub fn new(ctx: &VulkanContext, spirv: &[u8], block_bytes: usize) -> Result<Self> {
         let words = bytemuck_words(spirv)?;
         let module_info = vk::ShaderModuleCreateInfo::default().code(&words);
         let module = unsafe { ctx.device.create_shader_module(&module_info, None) }
@@ -319,6 +327,7 @@ impl Mxfp4Matvec {
         let descriptor_pool = unsafe { ctx.device.create_descriptor_pool(&pool_info, None) }
             .map_err(|error| MoefluxError::Backend(format!("descriptor pool failed: {error:?}")))?;
         Ok(Self {
+            block_bytes,
             pipeline,
             pipeline_layout,
             descriptor_layout,
@@ -336,13 +345,13 @@ impl Mxfp4Matvec {
     ) -> Result<Vec<f32>> {
         if input.len() % 32 != 0 {
             return Err(MoefluxError::InvalidInput(
-                "mxfp4 input length must be a multiple of 32".into(),
+                "quantized input length must be a multiple of 32".into(),
             ));
         }
-        let row_stride = input.len() / 32 * 17;
+        let row_stride = input.len() / 32 * self.block_bytes;
         if packed_weights.len() != row_stride * rows {
             return Err(MoefluxError::InvalidInput(format!(
-                "mxfp4 weights length {} does not match rows {rows} x stride {row_stride}",
+                "quantized weights length {} does not match rows {rows} x stride {row_stride}",
                 packed_weights.len()
             )));
         }
@@ -478,7 +487,7 @@ mod tests {
             eprintln!("no vulkan device; skipping");
             return;
         };
-        let Ok(matvec) = Mxfp4Matvec::new(&ctx) else {
+        let Ok(matvec) = QuantMatvec::new_mxfp4(&ctx) else {
             eprintln!("pipeline creation unavailable; skipping");
             return;
         };
@@ -524,6 +533,93 @@ mod tests {
             );
         }
         eprintln!("mxfp4 gpu/cpu max abs diff: {max_abs_diff}");
+        matvec.destroy(&ctx);
+    }
+
+    fn f32_to_fp16_bits(value: f32) -> u16 {
+        let bits = value.to_bits();
+        let sign = ((bits >> 16) & 0x8000) as u16;
+        let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+        let mantissa = bits & 0x7fffff;
+        if exponent <= 0 {
+            return sign;
+        }
+        if exponent >= 31 {
+            return sign | 0x7c00;
+        }
+        sign | ((exponent as u16) << 10) | ((mantissa >> 13) as u16)
+    }
+
+    fn quantize_row_q8_0_fixture(input: &[f32], packed: &mut [u8]) {
+        for (block_index, source) in input.chunks_exact(32).enumerate() {
+            let amax = source
+                .iter()
+                .fold(0.0_f32, |amax, value| amax.max(value.abs()));
+            let scale = amax / 127.0;
+            let scale_bits = if scale == 0.0 {
+                0_u16
+            } else {
+                f32_to_fp16_bits(scale)
+            };
+            let block = &mut packed[block_index * 34..(block_index + 1) * 34];
+            block[0] = scale_bits as u8;
+            block[1] = (scale_bits >> 8) as u8;
+            for (j, value) in source.iter().enumerate() {
+                let q = if scale == 0.0 {
+                    0
+                } else {
+                    (value / scale).round().clamp(-127.0, 127.0) as i8
+                };
+                block[2 + j] = q as u8;
+            }
+        }
+    }
+
+    #[test]
+    fn q8_0_gpu_matches_cpu_oracle_when_device_available() {
+        let Ok(ctx) = VulkanContext::create() else {
+            eprintln!("no vulkan device; skipping");
+            return;
+        };
+        let Ok(matvec) = QuantMatvec::new_q8_0(&ctx) else {
+            eprintln!("pipeline creation unavailable; skipping");
+            return;
+        };
+        let input_len = 2880_usize;
+        let rows = 64_usize;
+        let row_stride = input_len / 32 * 34;
+        let noise = deterministic_bytes(input_len * rows, 0x12345678);
+        let mut weights = vec![0_u8; row_stride * rows];
+        for row in 0..rows {
+            let source = (0..input_len)
+                .map(|i| (noise[row * input_len + i] as f32 - 128.0) / 256.0)
+                .collect::<Vec<_>>();
+            quantize_row_q8_0_fixture(
+                &source,
+                &mut weights[row * row_stride..(row + 1) * row_stride],
+            );
+        }
+        let input = (0..input_len)
+            .map(|index| ((index * 53 % 97) as f32 - 48.0) / 48.0)
+            .collect::<Vec<_>>();
+        let gpu = matvec
+            .run(&ctx, &weights, &input, rows)
+            .expect("gpu q8 matvec must run");
+        let cpu = (0..rows)
+            .map(|row| {
+                moeflux_kernels::dot_q8_0_f32(
+                    &weights[row * row_stride..(row + 1) * row_stride],
+                    &input,
+                )
+                .expect("cpu oracle")
+            })
+            .collect::<Vec<_>>();
+        let mut max_abs_diff = 0.0_f32;
+        for (gpu_value, cpu_value) in gpu.iter().zip(cpu.iter()) {
+            max_abs_diff = max_abs_diff.max((gpu_value - cpu_value).abs());
+        }
+        eprintln!("q8_0 gpu/cpu max abs diff: {max_abs_diff}");
+        assert!(max_abs_diff < 0.05, "q8 gpu/cpu divergence {max_abs_diff}");
         matvec.destroy(&ctx);
     }
 }

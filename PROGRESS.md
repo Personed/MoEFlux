@@ -46,3 +46,11 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - Vulkan P3 foundation: `moeflux-vulkan` crate — capability probe (Polaris-oriented), compute context with device selection, host-visible buffer/queue/dispatch primitives, MXFP4 matvec SPIR-V shader validated against CPU oracle on lavapipe, max abs diff 3.8e-6 (`benchmarks/results/2026-12-09-p3-vulkan-mxfp4-parity.json`). Shader committed precompiled; GLSL source included.
 - Parallel per-layer expert prefetch implemented (rayon) — correctness unchanged; throughput effect unmeasurable on VM because page cache hides real disk behavior.
 - Not yet: batched prefill, device-local VRAM residency, Q8 head shader, memory-cap enforcement, long-window locality, target hardware.
+
+
+## 2026-12-09 (4) — P6: router-prediction async prefetch validated; both quant GPU kernels pass
+
+- Q8_0 SPIR-V matvec validated vs CPU oracle on lavapipe, max abs diff 5.0e-6 (output head is Q8, experts MXFP4 — both quant families now have correctness-proven GPU kernels).
+- Router-prediction prefetch (`hint_layer_experts` + async worker pool in StreamingExpertStore): previous-token routing predicts next-layer experts for background cache warming only; executed experts always the actually selected ones (exact mode preserved). Fixed worker-shutdown deadlock found in validation.
+- Validation on 20B streaming, 2048 MiB cache: generated tokens bit-identical to pre-prefetch runs; use-time misses 0; decode 4.2 tok/s vs 3.59 (no hints) vs 1.93 (small cache) on this VM. Peak RSS reported in generate-smoke (4.24 GB for that run) as first honest memory accounting.
+- Caveat: VM page cache still masks real disk behavior; prediction benefit must be re-measured on target hardware with real NVMe and cache pressure.

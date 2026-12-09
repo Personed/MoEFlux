@@ -30,6 +30,7 @@ struct Inner {
 
 /// Byte-bounded exact expert cache with pinned leases. Eviction is LRU among unpinned entries.
 /// The cache stores immutable quantized bytes; it never alters routing or substitutes experts.
+#[derive(Clone)]
 pub struct BoundedExpertCache {
     inner: Arc<Mutex<Inner>>,
     capacity_bytes: usize,

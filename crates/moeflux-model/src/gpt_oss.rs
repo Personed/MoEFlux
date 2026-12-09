@@ -24,25 +24,173 @@ enum ExpertBackend {
 /// Exact quantized expert loader backed by positional file reads and a byte-bounded cache.
 /// It never substitutes or predicts experts; every miss loads the originally selected expert bytes.
 pub struct StreamingExpertStore {
-    files: Vec<File>,
+    files: Vec<std::sync::Arc<File>>,
     cache: BoundedExpertCache,
     model_fingerprint: String,
+    prefetch_tx: std::sync::mpsc::Sender<ExpertFetchSpec>,
+    prefetch_workers: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    worker_count: usize,
+    shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker_handles: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+/// Self-contained specification for fetching one exact quantized expert matrix.
+#[derive(Clone)]
+pub struct ExpertFetchSpec {
+    pub file_index: usize,
+    pub key: ExpertKey,
+    pub data_offset: u64,
+    pub byte_len: usize,
+}
+
+impl Drop for StreamingExpertStore {
+    fn drop(&mut self) {
+        self.shutdown
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        for _ in 0..self.worker_count {
+            let _ = self.prefetch_tx.send(ExpertFetchSpec {
+                file_index: usize::MAX,
+                key: ExpertKey {
+                    model_fingerprint: String::new(),
+                    layer: 0,
+                    expert: 0,
+                    quant: String::new(),
+                },
+                data_offset: 0,
+                byte_len: 0,
+            });
+        }
+        if let Ok(mut handles) = self.worker_handles.lock() {
+            for handle in handles.drain(..) {
+                let _ = handle.join();
+            }
+        }
+    }
 }
 
 impl StreamingExpertStore {
     pub fn open(paths: &[PathBuf], capacity_bytes: usize) -> Result<Self> {
+        Self::open_with_workers(paths, capacity_bytes, 2)
+    }
+
+    pub fn open_with_workers(
+        paths: &[PathBuf],
+        capacity_bytes: usize,
+        prefetch_threads: usize,
+    ) -> Result<Self> {
         let files = paths
             .iter()
             .map(File::open)
-            .collect::<std::io::Result<Vec<_>>>()?;
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .map(std::sync::Arc::new)
+            .collect::<Vec<_>>();
+        let model_fingerprint = paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("|");
+        let cache = BoundedExpertCache::new(capacity_bytes);
+        let (tx, rx) = std::sync::mpsc::channel::<ExpertFetchSpec>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let workers = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..prefetch_threads.max(1) {
+            let rx = rx.clone();
+            let files = files.clone();
+            let cache = cache.clone();
+            let shutdown = shutdown.clone();
+            let workers = workers.clone();
+            handles.push(std::thread::spawn(move || {
+                loop {
+                    let spec = {
+                        let Ok(guard) = rx.lock() else { break };
+                        guard.recv()
+                    };
+                    let Ok(spec) = spec else { break };
+                    if spec.file_index == usize::MAX
+                        || shutdown.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        // Wake other workers so every thread can observe shutdown.
+                        break;
+                    }
+                    workers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if !cache.contains(&spec.key) {
+                        if let Some(file) = files.get(spec.file_index) {
+                            let mut bytes = vec![0_u8; spec.byte_len];
+                            if read_exact_at(file, &mut bytes, spec.data_offset).is_ok() {
+                                cache.record_miss_bytes(spec.byte_len as u64);
+                                let _ = cache.insert(spec.key.clone(), bytes.into());
+                            }
+                        }
+                    }
+                    workers.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }));
+        }
         Ok(Self {
             files,
-            cache: BoundedExpertCache::new(capacity_bytes),
-            model_fingerprint: paths
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join("|"),
+            cache,
+            model_fingerprint,
+            prefetch_tx: tx,
+            prefetch_workers: workers,
+            worker_count: prefetch_threads.max(1),
+            shutdown,
+            worker_handles: std::sync::Mutex::new(handles),
+        })
+    }
+
+    /// Non-blocking exact-expert prefetch hint. Router prediction may only warm the cache;
+    /// compute always executes the actually selected experts.
+    pub fn hint_prefetch(&self, spec: ExpertFetchSpec) {
+        if !self.cache.contains(&spec.key) {
+            let _ = self.prefetch_tx.send(spec);
+        }
+    }
+
+    pub fn prefetch_workers_active(&self) -> usize {
+        self.prefetch_workers
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn build_spec(
+        &self,
+        file_index: usize,
+        tensor: &TensorInfo,
+        expert: usize,
+    ) -> Result<ExpertFetchSpec> {
+        let input_len = tensor.dimensions[0] as usize;
+        let output_len = tensor.dimensions[1] as usize;
+        let row_bytes = tensor.quant_type.byte_len(input_len as u64)? as usize;
+        let expert_len = row_bytes
+            .checked_mul(output_len)
+            .ok_or_else(|| MoefluxError::InvalidFormat("expert byte length overflow".into()))?;
+        let layer = tensor
+            .name
+            .strip_prefix("blk.")
+            .and_then(|rest| rest.split('.').next())
+            .and_then(|part| part.parse::<u32>().ok())
+            .unwrap_or(0);
+        let key = ExpertKey {
+            model_fingerprint: self.model_fingerprint.clone(),
+            layer,
+            expert: expert as u32,
+            quant: format!("{:?}:{}", tensor.quant_type, tensor.name),
+        };
+        let data_offset = tensor
+            .data_offset
+            .checked_add(
+                (expert as u64)
+                    .checked_mul(expert_len as u64)
+                    .ok_or_else(|| MoefluxError::InvalidFormat("expert offset overflow".into()))?,
+            )
+            .ok_or_else(|| MoefluxError::InvalidFormat("expert offset overflow".into()))?;
+        Ok(ExpertFetchSpec {
+            file_index,
+            key,
+            data_offset,
+            byte_len: expert_len,
         })
     }
 
@@ -185,6 +333,9 @@ pub struct GptOssSession {
     pub record_routing: bool,
     /// Flattened per-layer selected expert ids, in execution order (layer-major within each token).
     pub routing_log: Vec<Vec<usize>>,
+    /// Previous completed token's per-layer routing, always maintained for prefetch prediction.
+    pub previous_routing: Vec<Vec<usize>>,
+    current_routing: Vec<Vec<usize>>,
     k_cache: Vec<Vec<f32>>,
     v_cache: Vec<Vec<f32>>,
 }
@@ -202,6 +353,8 @@ impl GptOssSession {
             position: 0,
             record_routing: false,
             routing_log: Vec::new(),
+            previous_routing: Vec::new(),
+            current_routing: Vec::new(),
             k_cache,
             v_cache,
         }
@@ -266,6 +419,30 @@ impl GptOssModel {
         match &self.expert_backend {
             ExpertBackend::Mmap => None,
             ExpertBackend::Streaming(store) => Some(store.resident_bytes()),
+        }
+    }
+
+    /// Issue asynchronous exact-expert prefetch hints for one layer from predicted
+    /// (previous-token) routing. Never affects which experts execute.
+    pub fn hint_layer_experts(&self, layer: usize, experts: &[usize]) {
+        let ExpertBackend::Streaming(store) = &self.expert_backend else {
+            return;
+        };
+        let prefix = format!("blk.{layer}");
+        for suffix in [
+            "ffn_gate_exps.weight",
+            "ffn_up_exps.weight",
+            "ffn_down_exps.weight",
+        ] {
+            if let Ok((file_index, _, tensor)) =
+                self.tensor_entry_indexed(&format!("{prefix}.{suffix}"))
+            {
+                for &expert in experts {
+                    if let Ok(spec) = store.build_spec(file_index, tensor, expert) {
+                        store.hint_prefetch(spec);
+                    }
+                }
+            }
         }
     }
 
@@ -475,8 +652,17 @@ pub fn forward_token(
         let residual = x.clone();
         let ffn_input = model.rms_norm(&x, &format!("{prefix}.post_attention_norm.weight"))?;
         let (moe_out, experts) = moe(model, layer, &ffn_input)?;
+        let next_layer = layer + 1;
+        if next_layer < cfg.block_count {
+            if let Some(predicted) = session.previous_routing.get(next_layer) {
+                model.hint_layer_experts(next_layer, predicted);
+            }
+        }
         if session.record_routing {
-            session.routing_log.push(experts);
+            session.routing_log.push(experts.clone());
+        }
+        if session.current_routing.len() == layer {
+            session.current_routing.push(experts);
         }
         for (dst, (a, b)) in x.iter_mut().zip(residual.iter().zip(moe_out.iter())) {
             *dst = a + b;
@@ -485,6 +671,8 @@ pub fn forward_token(
 
     let final_norm = model.rms_norm(&x, "output_norm.weight")?;
     let logits = model.matvec("output.weight", &final_norm)?;
+    std::mem::swap(&mut session.previous_routing, &mut session.current_routing);
+    session.current_routing.clear();
     session.position += 1;
     Ok(logits)
 }

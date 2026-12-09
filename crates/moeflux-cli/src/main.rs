@@ -165,7 +165,24 @@ struct GenerateSmokeReport {
     expert_cache_resident_bytes: Option<usize>,
     expert_cache_metrics: Option<moeflux_cache::CacheMetrics>,
     routing_stats: Option<RoutingStats>,
+    peak_rss_bytes: Option<u64>,
     caveat: &'static str,
+}
+
+fn peak_rss_bytes() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:") {
+            let kb = rest
+                .trim()
+                .trim_end_matches(" kB")
+                .trim()
+                .parse::<u64>()
+                .ok()?;
+            return Some(kb * 1024);
+        }
+    }
+    None
 }
 
 #[derive(serde::Serialize)]
@@ -343,6 +360,7 @@ fn generate_smoke(
         expert_cache_resident_bytes: model.expert_cache_resident_bytes(),
         expert_cache_metrics: model.expert_cache_metrics(),
         routing_stats,
+        peak_rss_bytes: peak_rss_bytes(),
         caveat: "short greedy smoke path on non-target hardware; token-by-token prefill is correctness-oriented and not a qualifying throughput benchmark",
     };
     println!(
