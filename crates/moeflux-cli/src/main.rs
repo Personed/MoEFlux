@@ -85,6 +85,20 @@ enum Command {
     },
     /// Run deterministic scalar/SIMD MXFP4 numerical self-tests and a small synthetic timing probe.
     KernelSelftest,
+    /// Serve a minimal local HTTP JSON API (127.0.0.1) for single-session generation.
+    /// Exact mode, one generation at a time; research tooling, not a production server.
+    Serve {
+        #[arg(long, required = true, num_args = 1..)]
+        model: Vec<PathBuf>,
+        #[arg(long)]
+        tokenizer: PathBuf,
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+        #[arg(long, default_value_t = 4096)]
+        expert_cache_mib: usize,
+        #[arg(long, default_value_t = 1024)]
+        max_positions: usize,
+    },
     /// Non-destructive positional-read probe against an existing local file.
     BenchIo {
         #[arg(long)]
@@ -161,6 +175,13 @@ fn run() -> Result<()> {
         } => forward_smoke(&model, token, steps, max_positions)?,
         Command::Verify { model } => verify_models(&model)?,
         Command::KernelSelftest => kernel_selftest()?,
+        Command::Serve {
+            model,
+            tokenizer,
+            port,
+            expert_cache_mib,
+            max_positions,
+        } => serve(&model, &tokenizer, port, expert_cache_mib, max_positions)?,
         Command::BenchIo {
             file,
             block_bytes,
@@ -1035,5 +1056,140 @@ fn bench_io(
         "{}",
         serde_json::to_string_pretty(&report).expect("JSON serialization")
     );
+    Ok(())
+}
+
+/// Minimal blocking HTTP/1.1 JSON server: GET /health, POST /generate
+/// {"prompt","max_new_tokens"} -> {"text","tokens","decode_tokens_per_second"}.
+/// One generation at a time behind a mutex; keep-alive out of scope.
+fn serve(
+    paths: &[PathBuf],
+    tokenizer_path: &PathBuf,
+    port: u16,
+    expert_cache_mib: usize,
+    max_positions: usize,
+) -> Result<()> {
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    let model = GptOssModel::open_streaming_experts(paths, expert_cache_mib * 1024 * 1024)?;
+    let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path)
+        .map_err(|error| MoefluxError::InvalidInput(format!("tokenizer load failed: {error}")))?;
+    let state = Arc::new((Mutex::new(model), tokenizer, max_positions));
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .map_err(|error| MoefluxError::Backend(format!("bind 127.0.0.1:{port} failed: {error}")))?;
+    eprintln!("moeflux serve listening on 127.0.0.1:{port}");
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let state = state.clone();
+        std::thread::spawn(move || {
+            let _ = handle_connection(&mut stream, &state);
+        });
+    }
+
+    fn handle_connection(
+        stream: &mut std::net::TcpStream,
+        state: &(Mutex<GptOssModel>, tokenizers::Tokenizer, usize),
+    ) -> Result<()> {
+        use std::io::{Read, Write};
+        let mut buffer = vec![0_u8; 65536];
+        let read = stream
+            .read(&mut buffer)
+            .map_err(|e| MoefluxError::Backend(format!("http read failed: {e}")))?;
+        if read == 0 {
+            return Ok(());
+        }
+        let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+        let mut lines = request.lines();
+        let request_line = lines.next().unwrap_or_default();
+        let body = request
+            .find("\r\n\r\n")
+            .map(|index| &request[index + 4..])
+            .unwrap_or("");
+        let (status, payload) = if request_line.starts_with("GET /health") {
+            ("200 OK", serde_json::json!({"status":"ok"}).to_string())
+        } else if request_line.starts_with("POST /generate") {
+            match generate_request(state, body) {
+                Ok(payload) => ("200 OK", payload),
+                Err(error) => (
+                    "400 Bad Request",
+                    serde_json::json!({"error": error.to_string()}).to_string(),
+                ),
+            }
+        } else {
+            (
+                "404 Not Found",
+                serde_json::json!({"error":"unknown route"}).to_string(),
+            )
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        stream
+            .write_all(response.as_bytes())
+            .map_err(|e| MoefluxError::Backend(format!("http write failed: {e}")))?;
+        Ok(())
+    }
+
+    fn generate_request(
+        state: &(Mutex<GptOssModel>, tokenizers::Tokenizer, usize),
+        body: &str,
+    ) -> Result<String> {
+        let request: serde_json::Value = serde_json::from_str(body)
+            .map_err(|error| MoefluxError::InvalidInput(format!("invalid json body: {error}")))?;
+        let prompt = request
+            .get("prompt")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| MoefluxError::InvalidInput("missing prompt".into()))?;
+        let max_new_tokens = request
+            .get("max_new_tokens")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(32) as usize;
+        let (model_mutex, tokenizer, max_positions) = state;
+        let model = model_mutex
+            .lock()
+            .map_err(|_| MoefluxError::Backend("model mutex poisoned".into()))?;
+        let mut tokens = tokenizer
+            .encode(prompt, false)
+            .map_err(|error| MoefluxError::InvalidInput(format!("encode failed: {error}")))?
+            .get_ids()
+            .to_vec();
+        if model.config.add_bos_token {
+            if let Some(bos) = model.config.bos_token_id {
+                tokens.insert(0, bos);
+            }
+        }
+        if tokens.is_empty() || tokens.len() + max_new_tokens > *max_positions {
+            return Err(MoefluxError::InvalidInput(
+                "prompt empty or exceeds max positions".into(),
+            ));
+        }
+        let mut session = model.new_session(*max_positions);
+        let mut logits = model.forward_prefill(&mut session, &tokens)?;
+        let decode_start = Instant::now();
+        let mut generated = Vec::new();
+        for _ in 0..max_new_tokens {
+            let next = argmax(&logits)?;
+            if Some(next) == model.config.eos_token_id {
+                break;
+            }
+            generated.push(next);
+            logits = model.forward_next(&mut session, next)?;
+        }
+        let decode_seconds = decode_start.elapsed().as_secs_f64();
+        let text = tokenizer
+            .decode(&generated, true)
+            .map_err(|error| MoefluxError::InvalidInput(format!("decode failed: {error}")))?;
+        Ok(serde_json::json!({
+            "text": text,
+            "tokens": generated,
+            "token_count": generated.len(),
+            "decode_seconds": decode_seconds,
+            "decode_tokens_per_second": generated.len() as f64 / decode_seconds.max(1e-12),
+            "mode": "exact",
+        })
+        .to_string())
+    }
     Ok(())
 }

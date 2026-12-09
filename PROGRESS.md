@@ -91,3 +91,9 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 ## 2026-12-09 (9) — sustained 120B VM baseline + honest disk-traffic accounting
 
 - Artifact `benchmarks/results/2026-12-09-p6-120b-sustained-decode-vm.json`: 64-token sustained decode of full 120B at 1.87 tok/s on this VM (correctness-validated coherent generation, non-qualifying). Key finding: use-time hit ratio ~1.0 — router-prediction prefetch hides essentially all miss latency — but real disk traffic is ~0.8 GB/token even with 8 GiB cache. Decode here is storage-bandwidth-bound exactly as the feasibility analysis predicts. Cache metrics now separate use-time misses from total disk reads (`disk_read_bytes`).
+
+## 2026-12-09 (10) — P6.1 critical-path profile + P8.1 local API server
+
+- Phase profiler in generate reports: MoE path is ~85% of decode wall time (compute ~60%, parallel prefetch wait ~40%); attention and output head minor on CPU. Blocking happens in the parallel prefetch phase, not expert access — validates the overlap design direction.
+- `moeflux serve`: minimal 127.0.0.1 HTTP JSON API (GET /health, POST /generate), one-at-a-time exact generation behind a mutex. Validated end-to-end: baseline tokens exact over HTTP.
+- P5.4 long-run: 256 genuine coherent tokens from full 120B (artifact `2026-12-09-p5-120b-longrun-256.json`).
