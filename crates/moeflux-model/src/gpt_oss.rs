@@ -16,6 +16,19 @@ pub struct GptOssModel {
     expert_backend: ExpertBackend,
     #[cfg(feature = "gpu")]
     gpu_head: std::sync::Mutex<Option<GpuOutputHead>>,
+    #[cfg(feature = "gpu")]
+    gpu_experts: std::sync::Mutex<Option<GpuExpertTier>>,
+}
+
+/// Hot experts pinned in device-local VRAM as three persistent matvecs each.
+/// Exactness note: identical original quantized weights; only the arithmetic unit
+/// and summation order change, within the kernel-ordering noise already characterized.
+/// Frequency-guided placement, never substitution: only residency changes.
+#[cfg(feature = "gpu")]
+pub struct GpuExpertTier {
+    ctx: moeflux_vulkan::compute::VulkanContext,
+    experts: std::collections::HashMap<(usize, usize), moeflux_vulkan::compute::ExpertGpuTriple>,
+    vram_bytes: u64,
 }
 
 #[cfg(feature = "gpu")]
@@ -288,6 +301,37 @@ impl StreamingExpertStore {
         )))
     }
 
+    /// Positional read of one exact expert matrix without touching the RAM cache.
+    /// Used by the GPU pinning path so VRAM-resident experts do not duplicate into RAM.
+    pub fn read_expert_bytes_uncached(
+        &self,
+        file_index: usize,
+        tensor: &TensorInfo,
+        expert: usize,
+    ) -> Result<Vec<u8>> {
+        let input_len = tensor.dimensions[0] as usize;
+        let output_len = tensor.dimensions[1] as usize;
+        let row_bytes = tensor.quant_type.byte_len(input_len as u64)? as usize;
+        let expert_len = row_bytes
+            .checked_mul(output_len)
+            .ok_or_else(|| MoefluxError::InvalidFormat("expert byte length overflow".into()))?;
+        let offset = tensor
+            .data_offset
+            .checked_add(
+                (expert as u64)
+                    .checked_mul(expert_len as u64)
+                    .ok_or_else(|| MoefluxError::InvalidFormat("expert offset overflow".into()))?,
+            )
+            .ok_or_else(|| MoefluxError::InvalidFormat("expert offset overflow".into()))?;
+        let file = self.files.get(file_index).ok_or_else(|| {
+            MoefluxError::InvalidFormat(format!("expert file index {file_index} out of range"))
+        })?;
+        let mut bytes = vec![0_u8; expert_len];
+        read_exact_at(file, &mut bytes, offset)?;
+        fadvise_dontneed(file, offset, expert_len);
+        Ok(bytes)
+    }
+
     /// Load one expert matrix into the cache if absent. Used for parallel layer prefetch;
     /// exact bytes of the originally selected expert, never a substitute.
     pub fn prefetch(&self, file_index: usize, tensor: &TensorInfo, expert: usize) -> Result<()> {
@@ -430,6 +474,8 @@ impl GptOssModel {
             expert_backend: ExpertBackend::Mmap,
             #[cfg(feature = "gpu")]
             gpu_head: std::sync::Mutex::new(None),
+            #[cfg(feature = "gpu")]
+            gpu_experts: std::sync::Mutex::new(None),
         };
         model.validate_required_tensors()?;
         Ok(model)
@@ -459,6 +505,8 @@ impl GptOssModel {
             expert_backend: ExpertBackend::Streaming(streaming),
             #[cfg(feature = "gpu")]
             gpu_head: std::sync::Mutex::new(None),
+            #[cfg(feature = "gpu")]
+            gpu_experts: std::sync::Mutex::new(None),
         };
         model.validate_required_tensors()?;
         Ok(model)
@@ -499,6 +547,139 @@ impl GptOssModel {
             .lock()
             .map(|slot| slot.is_some())
             .unwrap_or(false)
+    }
+
+    /// Pin hot experts in device-local VRAM, in the order given, until the byte
+    /// budget is exhausted. Only residency changes: exact original quantized weights
+    /// execute either way. Returns (pinned_count, vram_bytes).
+    #[cfg(feature = "gpu")]
+    pub fn enable_gpu_experts(
+        &self,
+        slots: &[(usize, usize)],
+        vram_budget_bytes: u64,
+    ) -> Result<(usize, u64)> {
+        let ExpertBackend::Streaming(store) = &self.expert_backend else {
+            return Err(MoefluxError::Unsupported(
+                "gpu expert pinning requires the streaming expert backend".into(),
+            ));
+        };
+        let ctx = moeflux_vulkan::compute::VulkanContext::create()?;
+        let mut experts = std::collections::HashMap::new();
+        let mut vram_bytes = 0_u64;
+        let mut pinned = 0_usize;
+        for &(layer, expert) in slots {
+            let prefix = format!("blk.{layer}");
+            let read_one = |suffix: &str| -> Result<(Vec<u8>, QuantType, u64, u64)> {
+                let (file_index, _, tensor) =
+                    self.tensor_entry_indexed(&format!("{prefix}.{suffix}"))?;
+                let bytes = store.read_expert_bytes_uncached(file_index, tensor, expert)?;
+                Ok((
+                    bytes,
+                    tensor.quant_type,
+                    tensor.dimensions[0],
+                    tensor.dimensions[1],
+                ))
+            };
+            let (gate_bytes, gate_quant, gate_in, gate_out) = read_one("ffn_gate_exps.weight")?;
+            let (up_bytes, up_quant, _, _) = read_one("ffn_up_exps.weight")?;
+            let (down_bytes, down_quant, down_in, down_out) = read_one("ffn_down_exps.weight")?;
+            let quant_of = |quant: QuantType| -> Result<moeflux_vulkan::compute::QuantKind> {
+                match quant {
+                    QuantType::Mxfp4 => Ok(moeflux_vulkan::compute::QuantKind::Mxfp4),
+                    QuantType::Q8_0 => Ok(moeflux_vulkan::compute::QuantKind::Q8_0),
+                    other => Err(MoefluxError::Unsupported(format!(
+                        "gpu expert pinning does not support {other} yet"
+                    ))),
+                }
+            };
+            if up_quant != gate_quant {
+                return Err(MoefluxError::Unsupported(
+                    "mixed gate/up quantization unsupported".into(),
+                ));
+            }
+            let triple = moeflux_vulkan::compute::ExpertGpuTriple::upload(
+                &ctx,
+                quant_of(gate_quant)?,
+                quant_of(down_quant)?,
+                &gate_bytes,
+                &up_bytes,
+                &down_bytes,
+                gate_out as usize,
+                gate_in as usize,
+            )?;
+            let triple_bytes = triple.vram_bytes();
+            if vram_bytes + triple_bytes > vram_budget_bytes {
+                triple.destroy(&ctx);
+                break;
+            }
+            debug_assert_eq!(down_in as usize, gate_out as usize);
+            debug_assert_eq!(down_out as usize, gate_in as usize);
+            vram_bytes += triple_bytes;
+            experts.insert((layer, expert), triple);
+            pinned += 1;
+        }
+        let tier = GpuExpertTier {
+            ctx,
+            experts,
+            vram_bytes,
+        };
+        let mut slot = self
+            .gpu_experts
+            .lock()
+            .map_err(|_| MoefluxError::Backend("gpu experts mutex poisoned".into()))?;
+        *slot = Some(tier);
+        Ok((pinned, vram_bytes))
+    }
+
+    #[cfg(feature = "gpu")]
+    pub fn gpu_expert_tier_bytes(&self) -> u64 {
+        self.gpu_experts
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|tier| tier.vram_bytes))
+            .unwrap_or(0)
+    }
+
+    /// Execute one expert MLP through the VRAM-resident tier if this expert is pinned.
+    /// Returns None when the expert is not pinned (caller falls back to CPU streaming).
+    #[cfg(feature = "gpu")]
+    fn gpu_expert_forward(
+        &self,
+        layer: usize,
+        expert: usize,
+        input: &[f32],
+        gate_bias: &[f32],
+        up_bias: &[f32],
+    ) -> Result<Option<Vec<f32>>> {
+        let mut slot = self
+            .gpu_experts
+            .lock()
+            .map_err(|_| MoefluxError::Backend("gpu experts mutex poisoned".into()))?;
+        let Some(tier) = slot.as_mut() else {
+            return Ok(None);
+        };
+        let Some(triple) = tier.experts.get(&(layer, expert)) else {
+            return Ok(None);
+        };
+        let cfg = &self.config;
+        let (gate, up) = triple.run_gate_up(&tier.ctx, input)?;
+        let mut hidden = vec![0.0_f32; cfg.feed_forward_length];
+        for i in 0..cfg.feed_forward_length {
+            hidden[i] = swiglu_oai(gate[i] + gate_bias[i], up[i] + up_bias[i], 1.702, 7.0);
+        }
+        triple.run_down(&tier.ctx, &hidden).map(Some)
+    }
+
+    #[cfg(not(feature = "gpu"))]
+    fn gpu_expert_forward(
+        &self,
+        _layer: usize,
+        _expert: usize,
+        _input: &[f32],
+        _gate_bias: &[f32],
+        _up_bias: &[f32],
+    ) -> Result<Option<Vec<f32>>> {
+        Ok(None)
     }
 
     pub fn expert_cache_metrics(&self) -> Option<CacheMetrics> {
@@ -1178,10 +1359,20 @@ fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<(Vec<f32>, Ve
     let mut output = vec![0.0_f32; cfg.embedding_length];
     for (expert, logit) in selected {
         let routing_weight = (logit - max_logit).exp() / denominator;
-        let gate = model.expert_matvec(&format!("{prefix}.ffn_gate_exps.weight"), expert, input)?;
-        let up = model.expert_matvec(&format!("{prefix}.ffn_up_exps.weight"), expert, input)?;
         let gate_bias = model.vector_row(&format!("{prefix}.ffn_gate_exps.bias"), expert)?;
         let up_bias = model.vector_row(&format!("{prefix}.ffn_up_exps.bias"), expert)?;
+        let down_bias = model.vector_row(&format!("{prefix}.ffn_down_exps.bias"), expert)?;
+        if let Some(down) =
+            model.gpu_expert_forward(layer, expert, input, &gate_bias, &up_bias)?
+        {
+            validate_width(&down, cfg.embedding_length, "expert down gpu")?;
+            for (dst, value) in output.iter_mut().zip(down.iter().zip(down_bias.iter())) {
+                *dst += routing_weight * (value.0 + value.1);
+            }
+            continue;
+        }
+        let gate = model.expert_matvec(&format!("{prefix}.ffn_gate_exps.weight"), expert, input)?;
+        let up = model.expert_matvec(&format!("{prefix}.ffn_up_exps.weight"), expert, input)?;
         validate_width(&gate, cfg.feed_forward_length, "expert gate")?;
         validate_width(&up, cfg.feed_forward_length, "expert up")?;
 
@@ -1191,7 +1382,6 @@ fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<(Vec<f32>, Ve
         }
         let down =
             model.expert_matvec(&format!("{prefix}.ffn_down_exps.weight"), expert, &hidden)?;
-        let down_bias = model.vector_row(&format!("{prefix}.ffn_down_exps.bias"), expert)?;
         validate_width(&down, cfg.embedding_length, "expert down")?;
         for (dst, value) in output.iter_mut().zip(down.iter().zip(down_bias.iter())) {
             *dst += routing_weight * (value.0 + value.1);

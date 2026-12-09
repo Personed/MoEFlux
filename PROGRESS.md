@@ -80,3 +80,10 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
   - Conclusion: exact-mode 40 tok/s is bounded by memory-system physics, not kernels. Routing is diffuse (top-8-of-128 per-layer coverage 39%). Architecture consequence: two-tier VRAM/RAM residency + frequency-aware placement + maximal prefetch overlap; best-effort numbers will be measured and reported honestly; P7 approximate modes are the only path that could reach 40 if these bounds hold, reported separately per rules.
 - Page-cache honesty: `posix_fadvise(DONTNEED)` after expert reads so hidden page-cache memory does not silently help streaming measurements (best-effort, documented; O_DIRECT blocked by non-aligned expert spans).
 - `--routing-trace-out` exports raw per-layer routing for offline cache simulation (`scripts/simulate_cache_trace.py`).
+
+## 2026-12-09 (8) — P3/P6: VRAM-pinned expert execution path validated on lavapipe
+
+- `ExpertGpuTriple` (moeflux-vulkan): full expert MLP as three device-local persistent matvecs; biases and SwiGLU on host to match CPU ordering exactly.
+- `GptOssModel::enable_gpu_experts(slots, budget)`: frequency-guided VRAM pinning with byte budget enforcement; uncached positional reads so pinned experts do not duplicate into the RAM cache. Placement changes residency only — identical original quantized weights execute.
+- `generate-smoke --gpu-experts N --expert-frequency <json>` + `scripts/expert_frequency.py` (trace → hot-first table). Correctness on lavapipe: tokens `[12263, 17045, 1402, 168394]` exactly match the CPU-only baseline with 6 experts pinned. Throughput on lavapipe meaningless (CPU-emulated Vulkan); target-GPU validation pending.
+- Eviction policy experiment recorded negative: plain LRU optimal for MoE temporal locality (LFU/admission variants strictly worse at every cache size). Residency size and overlap are the levers, not policy.

@@ -53,6 +53,14 @@ enum Command {
         mmap_experts: bool,
         #[arg(long)]
         gpu_head: bool,
+        /// Number of hottest experts to pin in device-local VRAM (frequency-guided residency; never substitution).
+        #[arg(long, default_value_t = 0)]
+        gpu_experts: usize,
+        /// JSON frequency table [[layer, expert, count], ...] sorted hot-first, e.g. from scripts/expert_frequency.py.
+        #[arg(long)]
+        expert_frequency: Option<PathBuf>,
+        #[arg(long, default_value_t = 6144)]
+        gpu_expert_vram_mib: u64,
         #[arg(long)]
         no_batch_prefill: bool,
         #[arg(long)]
@@ -124,6 +132,9 @@ fn run() -> Result<()> {
             expert_cache_mib,
             mmap_experts,
             gpu_head,
+            gpu_experts,
+            expert_frequency,
+            gpu_expert_vram_mib,
             no_batch_prefill,
             routing_trace_out,
         } => generate_smoke(
@@ -136,6 +147,9 @@ fn run() -> Result<()> {
             expert_cache_mib,
             mmap_experts,
             gpu_head,
+            gpu_experts,
+            expert_frequency,
+            gpu_expert_vram_mib,
             no_batch_prefill,
             routing_trace_out,
         )?,
@@ -184,6 +198,8 @@ struct GenerateSmokeReport {
     expert_cache_metrics: Option<moeflux_cache::CacheMetrics>,
     routing_stats: Option<RoutingStats>,
     gpu_output_head: bool,
+    gpu_experts_pinned: usize,
+    gpu_expert_vram_bytes: u64,
     memory_budget: serde_json::Value,
     peak_rss_bytes: Option<u64>,
     caveat: &'static str,
@@ -296,6 +312,9 @@ fn generate_smoke(
     expert_cache_mib: usize,
     mmap_experts: bool,
     gpu_head: bool,
+    gpu_experts: usize,
+    expert_frequency: Option<PathBuf>,
+    gpu_expert_vram_mib: u64,
     no_batch_prefill: bool,
     routing_trace_out: Option<PathBuf>,
 ) -> Result<()> {
@@ -306,6 +325,37 @@ fn generate_smoke(
     };
     if gpu_head {
         model.enable_gpu_output_head()?;
+    }
+    let mut gpu_experts_pinned = 0_usize;
+    let mut gpu_expert_vram_bytes = 0_u64;
+    if gpu_experts > 0 {
+        let slots = if let Some(freq_path) = &expert_frequency {
+            let raw: Vec<(usize, usize, u64)> = serde_json::from_slice(
+                &std::fs::read(freq_path).map_err(|error| {
+                    MoefluxError::InvalidInput(format!(
+                        "expert frequency file {} unreadable: {error}",
+                        freq_path.display()
+                    ))
+                })?,
+            )
+            .map_err(|error| {
+                MoefluxError::InvalidInput(format!("expert frequency json invalid: {error}"))
+            })?;
+            raw.iter().map(|&(l, e, _)| (l, e)).collect::<Vec<_>>()
+        } else {
+            let mut round_robin = Vec::new();
+            for expert in 0..model.config.expert_count {
+                for layer in 0..model.config.block_count {
+                    round_robin.push((layer, expert));
+                }
+            }
+            round_robin
+        };
+        let budget = gpu_expert_vram_mib * 1024 * 1024;
+        let selected = slots.into_iter().take(gpu_experts).collect::<Vec<_>>();
+        let (pinned, bytes) = model.enable_gpu_experts(&selected, budget)?;
+        gpu_experts_pinned = pinned;
+        gpu_expert_vram_bytes = bytes;
     }
     let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path).map_err(|error| {
         MoefluxError::InvalidInput(format!(
@@ -475,6 +525,8 @@ fn generate_smoke(
         expert_cache_metrics: model.expert_cache_metrics(),
         routing_stats,
         gpu_output_head: gpu_head && model.has_gpu_output_head(),
+        gpu_experts_pinned,
+        gpu_expert_vram_bytes,
         memory_budget: memory_budget_report(
             &model.config,
             max_positions,

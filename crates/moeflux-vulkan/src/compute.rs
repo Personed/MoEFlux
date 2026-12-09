@@ -665,6 +665,56 @@ impl PersistentMatvec {
     }
 }
 
+/// A full MoE expert MLP resident in device memory: gate, up and down
+/// projections as three persistent matvecs. The gated activation stays on the
+/// host (it is only `ffn_len` floats) so the GPU work is exactly the three
+/// large quantized matvecs. Biases are applied on the host to match the CPU
+/// reference ordering.
+pub struct ExpertGpuTriple {
+    pub gate: PersistentMatvec,
+    pub up: PersistentMatvec,
+    pub down: PersistentMatvec,
+}
+
+impl ExpertGpuTriple {
+    pub fn upload(
+        ctx: &VulkanContext,
+        quant_gate_up: QuantKind,
+        quant_down: QuantKind,
+        gate_weights: &[u8],
+        up_weights: &[u8],
+        down_weights: &[u8],
+        ffn_len: usize,
+        embedding_len: usize,
+    ) -> Result<Self> {
+        Ok(Self {
+            gate: PersistentMatvec::upload(ctx, quant_gate_up, gate_weights, ffn_len, embedding_len)?,
+            up: PersistentMatvec::upload(ctx, quant_gate_up, up_weights, ffn_len, embedding_len)?,
+            down: PersistentMatvec::upload(ctx, quant_down, down_weights, embedding_len, ffn_len)?,
+        })
+    }
+
+    pub fn vram_bytes(&self) -> u64 {
+        self.gate.weights_gpu.size + self.up.weights_gpu.size + self.down.weights_gpu.size
+    }
+
+    /// Run the three projections. Returns (gate_out, up_out) then, after the
+    /// caller computes the activation, `run_down` produces the expert output.
+    pub fn run_gate_up(&self, ctx: &VulkanContext, input: &[f32]) -> Result<(Vec<f32>, Vec<f32>)> {
+        Ok((self.gate.run(ctx, input)?, self.up.run(ctx, input)?))
+    }
+
+    pub fn run_down(&self, ctx: &VulkanContext, hidden: &[f32]) -> Result<Vec<f32>> {
+        self.down.run(ctx, hidden)
+    }
+
+    pub fn destroy(&self, ctx: &VulkanContext) {
+        self.gate.destroy(ctx);
+        self.up.destroy(ctx);
+        self.down.destroy(ctx);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QuantKind {
     Mxfp4,
