@@ -130,3 +130,10 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - `scripts/compare_quality_modes.py` + quality-check `--experimental-topk` instrumentation.
 - docs/INSTALL.md packaging/setup/target-validation instructions (P8.3).
 - Qwen3-30B-A3B GGUF downloaded (unsloth mirror; bartowski repos returned 401) for P8.5 adapter: 48 layers, embed 2048, 128 experts top-8, expert ffn 768, rope base 10M, no sinks, Q4_K/Q6_K expert quant — requires new kernels.
+
+## 2026-12-09 (17) — P8.5 Qwen3MoE adapter slice implemented
+
+- New kernels: Q4_K and Q6_K dequant + fused matvec (scalar oracle + rayon row-parallel), bit-compatible with ggml reference from pinned llama.cpp; synthetic fused-vs-dequant oracle tests pass.
+- `crates/moeflux-model/src/qwen3moe.rs`: full qwen3moe forward path — RMS norm, per-head q/k RMS norm, NeoX RoPE (theta 1e7, no YaRN), GQA full attention (no sinks/window), softmax router over 128 experts with renormalized top-8, silu MLP, streaming expert cache (Q4_K gate/up + Q6_K down), Q4_K embedding row dequant, Q6_K output head. Checkpoint: unsloth Qwen3-30B-A3B-Instruct-2507 Q4_K_M (bartowski mirrors returned 401).
+- llama.cpp reference observed applying chat template by default; parity probe uses the same templated prompt on both sides.
+- Status: correctness validation in progress; NOT yet validated against llama.cpp reference. Adapter is a text-only correctness slice — no prefetch/VRAM paths yet.
