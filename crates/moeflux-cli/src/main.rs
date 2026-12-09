@@ -53,6 +53,10 @@ enum Command {
         mmap_experts: bool,
         #[arg(long)]
         gpu_head: bool,
+        /// EXPERIMENTAL approximate mode: use only the top N experts per token instead of the native 4.
+        /// Not exact inference — output is labeled experimental and must not be cited as qualifying.
+        #[arg(long, default_value_t = 0)]
+        experimental_topk: usize,
         /// Number of hottest experts to pin in device-local VRAM (frequency-guided residency; never substitution).
         #[arg(long, default_value_t = 0)]
         gpu_experts: usize,
@@ -159,6 +163,7 @@ fn run() -> Result<()> {
             expert_cache_mib,
             mmap_experts,
             gpu_head,
+            experimental_topk,
             gpu_experts,
             expert_frequency,
             gpu_expert_vram_mib,
@@ -174,6 +179,7 @@ fn run() -> Result<()> {
             expert_cache_mib,
             mmap_experts,
             gpu_head,
+            experimental_topk,
             gpu_experts,
             expert_frequency,
             gpu_expert_vram_mib,
@@ -242,6 +248,7 @@ struct GenerateSmokeReport {
     gpu_experts_pinned: usize,
     gpu_expert_vram_bytes: u64,
     phase_seconds: Option<serde_json::Value>,
+    experimental_approximate_mode: Option<String>,
     memory_budget: serde_json::Value,
     peak_rss_bytes: Option<u64>,
     caveat: &'static str,
@@ -363,12 +370,15 @@ fn generate_smoke(
     expert_cache_mib: usize,
     mmap_experts: bool,
     gpu_head: bool,
+    experimental_topk: usize,
     gpu_experts: usize,
     expert_frequency: Option<PathBuf>,
     gpu_expert_vram_mib: u64,
     no_batch_prefill: bool,
     routing_trace_out: Option<PathBuf>,
 ) -> Result<()> {
+    moeflux_model::gpt_oss::EXPERIMENTAL_TOPK_OVERRIDE
+        .store(experimental_topk, std::sync::atomic::Ordering::Relaxed);
     let model = if mmap_experts {
         GptOssModel::open(paths)?
     } else {
@@ -599,6 +609,11 @@ fn generate_smoke(
         ),
         peak_rss_bytes: peak_rss_bytes(),
         caveat: "short greedy smoke path on non-target hardware; token-by-token prefill is correctness-oriented and not a qualifying throughput benchmark",
+        experimental_approximate_mode: (experimental_topk > 0).then(|| {
+            format!(
+                "APPROXIMATE experimental mode: top-{experimental_topk} experts instead of native top-4; NOT exact inference; quality delta must be measured against exact baseline"
+            )
+        }),
     };
     println!(
         "{}",

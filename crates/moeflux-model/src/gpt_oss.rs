@@ -1043,7 +1043,15 @@ fn moe_batched(model: &GptOssModel, layer: usize, inputs: &[Vec<f32>]) -> Result
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| ia.cmp(ib))
         });
-        let selected = ranked[..cfg.expert_used_count].to_vec();
+        let topk = {
+            let override_k = EXPERIMENTAL_TOPK_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+            if override_k > 0 && override_k < cfg.expert_used_count {
+                override_k
+            } else {
+                cfg.expert_used_count
+            }
+        };
+        let selected = ranked[..topk].to_vec();
         let max_logit = selected
             .iter()
             .map(|(_, value)| *value)
@@ -1163,6 +1171,12 @@ fn moe_batched(model: &GptOssModel, layer: usize, inputs: &[Vec<f32>]) -> Result
 /// Nanosecond accumulators, reset per run by the CLI. Approximate: the parallel
 /// prefetch inside moe overlaps disk and compute by design, so moe_fetch counts
 /// blocking time in the expert-weight access path only.
+/// EXPERIMENTAL approximate-mode override: limit active experts per token below the
+/// model's native top-k. NEVER exact mode — outputs must be labeled experimental and
+/// quality-compared against the exact baseline. 0 = disabled (exact).
+pub static EXPERIMENTAL_TOPK_OVERRIDE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 pub static PROFILE_ATTENTION_NANOS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 pub static PROFILE_MOE_FETCH_NANOS: std::sync::atomic::AtomicU64 =
@@ -1589,7 +1603,15 @@ fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<(Vec<f32>, Ve
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| ia.cmp(ib))
     });
-    let selected = ranked[..cfg.expert_used_count].to_vec();
+    let topk = {
+        let override_k = EXPERIMENTAL_TOPK_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+        if override_k > 0 && override_k < cfg.expert_used_count {
+            override_k
+        } else {
+            cfg.expert_used_count
+        }
+    };
+    let selected = ranked[..topk].to_vec();
     let max_logit = selected
         .iter()
         .map(|(_, value)| *value)
