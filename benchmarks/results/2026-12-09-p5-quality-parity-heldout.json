@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p5-5-quality-parity-heldout-suite",
+  "timestamp_utc": "2026-12-09T07:54:51Z",
+  "result_type": "real_inference_quality_validation_full_model",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "method": "final prefill logits, full 120B MXFP4, moeflux streaming (O_DIRECT) vs pinned llama.cpp logit_dump, identical prompts/tokenizer/BOS, 5 held-out categories",
+  "per_prompt": [
+    {
+      "id": "heldout-code-001",
+      "argmax_match": true,
+      "moeflux_top": [
+        793,
+        30985,
+        16465,
+        350,
+        1202
+      ],
+      "llama_top": [
+        793,
+        30985,
+        16465,
+        1202,
+        350
+      ],
+      "top5_overlap": 5,
+      "max_logit_diff_on_shared": 0.0129
+    },
+    {
+      "id": "heldout-math-001",
+      "argmax_match": true,
+      "moeflux_top": [
+        279,
+        793,
+        350,
+        7801,
+        623
+      ],
+      "llama_top": [
+        279,
+        793,
+        350,
+        623,
+        7801
+      ],
+      "top5_overlap": 5,
+      "max_logit_diff_on_shared": 0.1014
+    },
+    {
+      "id": "heldout-summary-001",
+      "argmax_match": true,
+      "moeflux_top": [
+        623,
+        1328,
+        730,
+        4066,
+        109452
+      ],
+      "llama_top": [
+        623,
+        1328,
+        4066,
+        730,
+        109452
+      ],
+      "top5_overlap": 5,
+      "max_logit_diff_on_shared": 0.2106
+    },
+    {
+      "id": "heldout-text-001",
+      "argmax_match": true,
+      "moeflux_top": [
+        623,
+        279,
+        1328,
+        50210,
+        1225
+      ],
+      "llama_top": [
+        623,
+        279,
+        1328,
+        1225,
+        50210
+      ],
+      "top5_overlap": 5,
+      "max_logit_diff_on_shared": 0.1755
+    },
+    {
+      "id": "heldout-reasoning-001",
+      "argmax_match": false,
+      "moeflux_top": [
+        623,
+        134450,
+        7649,
+        350,
+        51441
+      ],
+      "llama_top": [
+        134450,
+        7649,
+        623,
+        350,
+        51441
+      ],
+      "top5_overlap": 5,
+      "max_logit_diff_on_shared": 0.2058
+    }
+  ],
+  "summary": {
+    "top5_set_identical": "5/5",
+    "argmax_match": "4/5",
+    "max_logit_diff_range": [
+      0.0129,
+      0.2106
+    ],
+    "interpretation": "deviations consistent with characterized kernel-ordering FP noise (fp non-associativity between implementations); the single argmax divergence is a near-tie inside that noise band with both candidates present in each top-5"
+  },
+  "artifacts": {
+    "moeflux": "benchmarks/raw/quality-moeflux.json",
+    "llama_logs": "benchmarks/raw/quality-llama/"
+  }
+}
