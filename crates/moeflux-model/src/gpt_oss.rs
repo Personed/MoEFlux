@@ -1334,6 +1334,8 @@ pub fn forward_token(
 /// batching. Produces the logits of the final token and advances the session by
 /// `tokens.len()` positions. Attention remains exact per-position causal; MoE uses
 /// the same experts/weights with dequant-amortized batched arithmetic.
+type QkvProjection = (usize, Vec<f32>, Vec<f32>, Vec<f32>);
+
 pub fn forward_batch_prefill(
     model: &GptOssModel,
     session: &mut GptOssSession,
@@ -1373,42 +1375,40 @@ pub fn forward_batch_prefill(
         // exactly as in the sequential path; per-position arithmetic is unchanged.
         let projected_inputs = (0..n)
             .into_par_iter()
-            .map(
-                |i| -> Result<(usize, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>)> {
-                    let pos = base + i;
-                    let attn_input = &attn_inputs[i];
-                    let mut q = model.matvec(&format!("{prefix}.attn_q.weight"), attn_input)?;
-                    add_bias(
-                        &mut q,
-                        &model.vector_row(&format!("{prefix}.attn_q.bias"), 0)?,
-                    )?;
-                    let mut k = model.matvec(&format!("{prefix}.attn_k.weight"), attn_input)?;
-                    add_bias(
-                        &mut k,
-                        &model.vector_row(&format!("{prefix}.attn_k.bias"), 0)?,
-                    )?;
-                    let mut v = model.matvec(&format!("{prefix}.attn_v.weight"), attn_input)?;
-                    add_bias(
-                        &mut v,
-                        &model.vector_row(&format!("{prefix}.attn_v.bias"), 0)?,
-                    )?;
-                    rotate_heads(
-                        &model.rope,
-                        &mut q,
-                        pos,
-                        cfg.attention_heads,
-                        cfg.attention_key_length,
-                    );
-                    rotate_heads(
-                        &model.rope,
-                        &mut k,
-                        pos,
-                        cfg.attention_kv_heads,
-                        cfg.attention_key_length,
-                    );
-                    Ok((i, q, k, v))
-                },
-            )
+            .map(|i| -> Result<QkvProjection> {
+                let pos = base + i;
+                let attn_input = &attn_inputs[i];
+                let mut q = model.matvec(&format!("{prefix}.attn_q.weight"), attn_input)?;
+                add_bias(
+                    &mut q,
+                    &model.vector_row(&format!("{prefix}.attn_q.bias"), 0)?,
+                )?;
+                let mut k = model.matvec(&format!("{prefix}.attn_k.weight"), attn_input)?;
+                add_bias(
+                    &mut k,
+                    &model.vector_row(&format!("{prefix}.attn_k.bias"), 0)?,
+                )?;
+                let mut v = model.matvec(&format!("{prefix}.attn_v.weight"), attn_input)?;
+                add_bias(
+                    &mut v,
+                    &model.vector_row(&format!("{prefix}.attn_v.bias"), 0)?,
+                )?;
+                rotate_heads(
+                    &model.rope,
+                    &mut q,
+                    pos,
+                    cfg.attention_heads,
+                    cfg.attention_key_length,
+                );
+                rotate_heads(
+                    &model.rope,
+                    &mut k,
+                    pos,
+                    cfg.attention_kv_heads,
+                    cfg.attention_key_length,
+                );
+                Ok((i, q, k, v))
+            })
             .collect::<Result<Vec<_>>>()?;
         let mut qs = vec![Vec::new(); n];
         for (i, q, k, v) in projected_inputs {
