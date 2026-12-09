@@ -117,3 +117,9 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 ## 2026-12-09 (14) — prefill attention parallelized (~3x prefill speedup)
 
 - Position-parallel attention in batched prefill: q/k/v projections and attention execute per-position in parallel with causality preserved (all KV writes ordered before any attention read). Baseline tokens exact. 28-token prompt prefill 4.19 tok/s vs ~1.1-1.4 before — closes most of the measured 2.8x prefill gap vs llama.cpp. Decode path unaffected (single position).
+
+## 2026-12-09 (15) — P8.2 SSE streaming + P7 experimental-topk mode implemented
+
+- serve: POST /generate with `"stream":true` emits token-by-token SSE events; client disconnect cancels generation and frees the model lock. Validated end-to-end with exact baseline tokens.
+- `--experimental-topk N` approximate mode (clearly labeled non-exact in output): reduces active experts per token below native 4 — the cheapest traffic-reduction experiment since decode is bandwidth-bound. Quality/speed frontier measurement in progress on full 120B.
+- GitHub issues #1–#10 updated with evidence-linked status.

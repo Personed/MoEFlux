@@ -1154,6 +1154,13 @@ fn serve(
         let (status, payload) = if request_line.starts_with("GET /health") {
             ("200 OK", serde_json::json!({"status":"ok"}).to_string())
         } else if request_line.starts_with("POST /generate") {
+            let wants_stream = serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("stream").and_then(|v| v.as_bool()))
+                .unwrap_or(false);
+            if wants_stream {
+                return generate_stream(state, body, stream);
+            }
             match generate_request(state, body) {
                 Ok(payload) => ("200 OK", payload),
                 Err(error) => (
@@ -1309,5 +1316,73 @@ fn quality_check(
         }))
         .expect("json")
     );
+    Ok(())
+}
+
+/// SSE streaming variant: emits one `data:` event per token as it is generated.
+/// Cancellation is client-disconnect: a failed write aborts generation and frees
+/// the model lock. Exact mode single-session semantics, same as POST /generate.
+fn generate_stream(
+    state: &(std::sync::Mutex<GptOssModel>, tokenizers::Tokenizer, usize),
+    body: &str,
+    stream: &mut std::net::TcpStream,
+) -> Result<()> {
+    use std::io::Write;
+    let request: serde_json::Value = serde_json::from_str(body)
+        .map_err(|error| MoefluxError::InvalidInput(format!("invalid json body: {error}")))?;
+    let prompt = request
+        .get("prompt")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| MoefluxError::InvalidInput("missing prompt".into()))?;
+    let max_new_tokens = request
+        .get("max_new_tokens")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(32) as usize;
+    let (model_mutex, tokenizer, max_positions) = state;
+    let model = model_mutex
+        .lock()
+        .map_err(|_| MoefluxError::Backend("model mutex poisoned".into()))?;
+    let mut tokens = tokenizer
+        .encode(prompt, false)
+        .map_err(|error| MoefluxError::InvalidInput(format!("encode failed: {error}")))?
+        .get_ids()
+        .to_vec();
+    if model.config.add_bos_token {
+        if let Some(bos) = model.config.bos_token_id {
+            tokens.insert(0, bos);
+        }
+    }
+    if tokens.is_empty() || tokens.len() + max_new_tokens > *max_positions {
+        return Err(MoefluxError::InvalidInput(
+            "prompt empty or exceeds max positions".into(),
+        ));
+    }
+    stream
+        .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n")
+        .map_err(|error| MoefluxError::Backend(format!("sse header write failed: {error}")))?;
+    let mut session = model.new_session(*max_positions);
+    let mut logits = model.forward_prefill(&mut session, &tokens)?;
+    for _ in 0..max_new_tokens {
+        let next = argmax(&logits)?;
+        if Some(next) == model.config.eos_token_id {
+            break;
+        }
+        let piece = tokenizer
+            .decode(&[next], true)
+            .map_err(|error| MoefluxError::InvalidInput(format!("decode failed: {error}")))?;
+        let event = format!(
+            "data: {}\n\n",
+            serde_json::json!({"token": next, "text": piece})
+        );
+        // A client disconnect surfaces as a write error and cancels generation here.
+        if stream.write_all(event.as_bytes()).is_err() {
+            return Ok(());
+        }
+        stream.flush().ok();
+        logits = model.forward_next(&mut session, next)?;
+    }
+    stream
+        .write_all(b"data: {\"done\":true}\n\n")
+        .map_err(|error| MoefluxError::Backend(format!("sse final write failed: {error}")))?;
     Ok(())
 }
