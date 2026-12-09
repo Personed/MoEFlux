@@ -102,3 +102,7 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 
 - n-gram draft acceptance measured on 256 genuine greedy 120B tokens: 1.05-1.12 tokens/round — speculation unproductive without a cheap in-family draft (the 20B is useless as draft: same per-token weight traffic as the target). P6.4 closed with evidence per two-iteration rule (`benchmarks/results/2026-12-09-p6-ngram-speculation-negative.json`).
 - `docs/RESEARCH.md` updated with all measured findings per the living-spec contract, including the central bandwidth-physics result: exact-mode 40 tok/s appears physically unreachable on target hardware for diffuse routing; realistic exact-mode estimate 5-10 tok/s with perfect overlap; P7 approximate modes are the only identified path toward 40 and remain opt-in/separate.
+
+## 2026-12-09 (12) — O_DIRECT expert streaming: page-cache-free memory accounting
+
+- All expert reads now bypass the kernel page cache via O_DIRECT with 4096-aligned enclosing-range reads (expert spans are misaligned by design); fallback to fadvise path where unsupported. This is the real memory-cap honesty mechanism: no expert byte can persist as hidden page-cache memory, satisfying the "no hidden RAM" constraint structurally rather than by measurement. Baseline tokens exact; throughput unchanged on VM.

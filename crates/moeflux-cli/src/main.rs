@@ -78,6 +78,19 @@ enum Command {
         #[arg(long, default_value_t = 256)]
         max_positions: usize,
     },
+    /// Prefill-only top-k logit dump per prompt for cross-implementation quality comparison.
+    QualityCheck {
+        #[arg(long, required = true, num_args = 1..)]
+        model: Vec<PathBuf>,
+        #[arg(long)]
+        tokenizer: PathBuf,
+        #[arg(long)]
+        prompts: PathBuf,
+        #[arg(long, default_value_t = 4096)]
+        expert_cache_mib: usize,
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+    },
     /// Hash model files with SHA-256 and optionally compare against reference/model-manifest.json.
     Verify {
         #[arg(long, required = true, num_args = 1..)]
@@ -173,6 +186,13 @@ fn run() -> Result<()> {
             steps,
             max_positions,
         } => forward_smoke(&model, token, steps, max_positions)?,
+        Command::QualityCheck {
+            model,
+            tokenizer,
+            prompts,
+            expert_cache_mib,
+            top_k,
+        } => quality_check(&model, &tokenizer, &prompts, expert_cache_mib, top_k)?,
         Command::Verify { model } => verify_models(&model)?,
         Command::KernelSelftest => kernel_selftest()?,
         Command::Serve {
@@ -1191,5 +1211,78 @@ fn serve(
         })
         .to_string())
     }
+    Ok(())
+}
+
+/// Prefill each jsonl prompt (`{"id","prompt"}` per line) and emit top-k final logits.
+/// Parity harness: compare against llama.cpp logit_dump on identical prompts/settings.
+fn quality_check(
+    paths: &[PathBuf],
+    tokenizer_path: &PathBuf,
+    prompts_path: &PathBuf,
+    expert_cache_mib: usize,
+    top_k: usize,
+) -> Result<()> {
+    let model = GptOssModel::open_streaming_experts(paths, expert_cache_mib * 1024 * 1024)?;
+    let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path)
+        .map_err(|error| MoefluxError::InvalidInput(format!("tokenizer load failed: {error}")))?;
+    let raw = std::fs::read_to_string(prompts_path)
+        .map_err(|error| MoefluxError::InvalidInput(format!("prompts file unreadable: {error}")))?;
+    let mut results = Vec::new();
+    for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+        let row: serde_json::Value = serde_json::from_str(line).map_err(|error| {
+            MoefluxError::InvalidInput(format!("prompt jsonl invalid: {error}"))
+        })?;
+        let id = row
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_owned();
+        let prompt = row
+            .get("prompt")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| MoefluxError::InvalidInput("prompt row missing prompt".into()))?;
+        let mut tokens = tokenizer
+            .encode(prompt, false)
+            .map_err(|error| MoefluxError::InvalidInput(format!("encode failed: {error}")))?
+            .get_ids()
+            .to_vec();
+        if model.config.add_bos_token {
+            if let Some(bos) = model.config.bos_token_id {
+                tokens.insert(0, bos);
+            }
+        }
+        let mut session = model.new_session(tokens.len() + 8);
+        let start = Instant::now();
+        let logits = model.forward_prefill(&mut session, &tokens)?;
+        let mut ranked = logits.iter().copied().enumerate().collect::<Vec<_>>();
+        ranked.sort_by(|(ia, a), (ib, b)| {
+            b.partial_cmp(a)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| ia.cmp(ib))
+        });
+        let top = ranked
+            .iter()
+            .take(top_k)
+            .map(|&(token, logit)| serde_json::json!({"token": token, "logit": logit}))
+            .collect::<Vec<_>>();
+        results.push(serde_json::json!({
+            "id": id,
+            "prompt_tokens": tokens.len(),
+            "prefill_seconds": start.elapsed().as_secs_f64(),
+            "top_logits": top,
+        }));
+        eprintln!("quality-check {id}: done");
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "result_type": "quality_prefill_logits",
+            "implementation": "moeflux",
+            "prompts": results,
+        }))
+        .expect("json")
+    );
     Ok(())
 }

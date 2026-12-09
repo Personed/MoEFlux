@@ -53,6 +53,8 @@ enum ExpertBackend {
 /// It never substitutes or predicts experts; every miss loads the originally selected expert bytes.
 pub struct StreamingExpertStore {
     files: Vec<std::sync::Arc<File>>,
+    /// Parallel O_DIRECT handles; None where the filesystem rejected direct I/O.
+    direct_files: std::sync::Arc<Vec<Option<std::sync::Arc<File>>>>,
     cache: BoundedExpertCache,
     model_fingerprint: String,
     prefetch_tx: std::sync::mpsc::Sender<ExpertFetchSpec>,
@@ -113,6 +115,10 @@ impl StreamingExpertStore {
             .into_iter()
             .map(std::sync::Arc::new)
             .collect::<Vec<_>>();
+        let direct_files = paths
+            .iter()
+            .map(|path| open_direct(path).map(std::sync::Arc::new))
+            .collect::<Vec<_>>();
         let model_fingerprint = paths
             .iter()
             .map(|path| path.display().to_string())
@@ -124,9 +130,12 @@ impl StreamingExpertStore {
         let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let workers = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut handles = Vec::new();
+        let direct_files = std::sync::Arc::new(direct_files);
+        let direct_files_field = direct_files.clone();
         for _ in 0..prefetch_threads.max(1) {
             let rx = rx.clone();
             let files = files.clone();
+            let direct_files = direct_files.clone();
             let cache = cache.clone();
             let shutdown = shutdown.clone();
             let workers = workers.clone();
@@ -147,8 +156,11 @@ impl StreamingExpertStore {
                     if !cache.contains(&spec.key) {
                         if let Some(file) = files.get(spec.file_index) {
                             let mut bytes = vec![0_u8; spec.byte_len];
-                            if read_exact_at(file, &mut bytes, spec.data_offset).is_ok() {
-                                fadvise_dontneed(file, spec.data_offset, spec.byte_len);
+                            let direct = direct_files
+                                .get(spec.file_index)
+                                .and_then(|entry| entry.as_deref());
+                            if read_region_impl(direct, file, &mut bytes, spec.data_offset).is_ok()
+                            {
                                 cache.record_disk_read(spec.byte_len as u64);
                                 let _ = cache.insert(spec.key.clone(), bytes.into());
                             }
@@ -160,6 +172,7 @@ impl StreamingExpertStore {
         }
         Ok(Self {
             files,
+            direct_files: direct_files_field,
             cache,
             model_fingerprint,
             prefetch_tx: tx,
@@ -272,11 +285,7 @@ impl StreamingExpertStore {
                         || MoefluxError::InvalidFormat("expert offset overflow".into()),
                     )?)
                     .ok_or_else(|| MoefluxError::InvalidFormat("expert offset overflow".into()))?;
-            let file = self.files.get(file_index).ok_or_else(|| {
-                MoefluxError::InvalidFormat(format!("expert file index {file_index} out of range"))
-            })?;
-            read_exact_at(file, &mut bytes, offset)?;
-            fadvise_dontneed(file, offset, expert_len);
+            self.read_region(file_index, &mut bytes, offset)?;
             self.cache.record_miss_bytes(expert_len as u64);
             self.cache.record_disk_read(expert_len as u64);
             let arc: std::sync::Arc<[u8]> = bytes.into();
@@ -300,6 +309,19 @@ impl StreamingExpertStore {
             "expert {} cache lease could not be established after retries",
             key.expert
         )))
+    }
+
+    /// Read through the O_DIRECT handle when the filesystem supports it,
+    /// falling back to cached-page positional reads plus fadvise otherwise.
+    fn read_region(&self, file_index: usize, bytes: &mut [u8], offset: u64) -> Result<()> {
+        let file = self.files.get(file_index).ok_or_else(|| {
+            MoefluxError::InvalidFormat(format!("expert file index {file_index} out of range"))
+        })?;
+        let direct = self
+            .direct_files
+            .get(file_index)
+            .and_then(|entry| entry.as_deref());
+        read_region_impl(direct, file, bytes, offset)
     }
 
     /// Positional read of one exact expert matrix without touching the RAM cache.
@@ -327,9 +349,9 @@ impl StreamingExpertStore {
         let file = self.files.get(file_index).ok_or_else(|| {
             MoefluxError::InvalidFormat(format!("expert file index {file_index} out of range"))
         })?;
+        let _ = file;
         let mut bytes = vec![0_u8; expert_len];
-        read_exact_at(file, &mut bytes, offset)?;
-        fadvise_dontneed(file, offset, expert_len);
+        self.read_region(file_index, &mut bytes, offset)?;
         self.cache.record_disk_read(expert_len as u64);
         Ok(bytes)
     }
@@ -370,8 +392,8 @@ impl StreamingExpertStore {
         let file = self.files.get(file_index).ok_or_else(|| {
             MoefluxError::InvalidFormat(format!("expert file index {file_index} out of range"))
         })?;
-        read_exact_at(file, &mut bytes, offset)?;
-        fadvise_dontneed(file, offset, expert_len);
+        let _ = file;
+        self.read_region(file_index, &mut bytes, offset)?;
         self.cache.record_disk_read(expert_len as u64);
         self.cache.insert(key, bytes.into())
     }
@@ -381,6 +403,115 @@ impl StreamingExpertStore {
 fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> Result<()> {
     file.read_exact_at(bytes, offset)?;
     Ok(())
+}
+
+/// 4096-aligned heap buffer for O_DIRECT reads.
+struct AlignedBuf {
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl AlignedBuf {
+    fn new(len: usize) -> Result<Self> {
+        let layout = std::alloc::Layout::from_size_align(len.max(1), 4096)
+            .map_err(|_| MoefluxError::InvalidInput("aligned layout invalid".into()))?;
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+        if ptr.is_null() {
+            return Err(MoefluxError::Backend("aligned allocation failed".into()));
+        }
+        Ok(Self { ptr, len })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
+impl Drop for AlignedBuf {
+    fn drop(&mut self) {
+        if let Ok(layout) = std::alloc::Layout::from_size_align(self.len.max(1), 4096) {
+            unsafe { std::alloc::dealloc(self.ptr, layout) };
+        }
+    }
+}
+
+unsafe impl Send for AlignedBuf {}
+
+/// Positional read bypassing the kernel page cache entirely (O_DIRECT).
+/// Expert spans are not 4096-aligned, so the read covers the aligned enclosing
+/// range and the wanted bytes are copied out. This is the honest memory-cap
+/// mechanism: no expert byte persists as hidden page-cache memory.
+#[cfg(unix)]
+fn read_exact_at_direct(file: &File, bytes: &mut [u8], offset: u64) -> Result<()> {
+    let align = 4096_u64;
+    let start = offset / align * align;
+    let head_skip = (offset - start) as usize;
+    let total = head_skip + bytes.len();
+    let total_aligned = total.div_ceil(align as usize) * align as usize;
+    let mut scratch = AlignedBuf::new(total_aligned)?;
+    let mut filled = 0_usize;
+    while filled < total_aligned {
+        let done = unsafe {
+            libc::pread(
+                std::os::unix::io::AsRawFd::as_raw_fd(file),
+                scratch.as_mut_slice()[filled..].as_mut_ptr() as *mut libc::c_void,
+                total_aligned - filled,
+                (start + filled as u64) as libc::off64_t,
+            )
+        };
+        if done < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        if done == 0 {
+            break;
+        }
+        filled += done as usize;
+    }
+    let available = filled.saturating_sub(head_skip);
+    if available < bytes.len() {
+        return Err(MoefluxError::InvalidFormat(format!(
+            "direct read short: got {available} of {} at offset {offset}",
+            bytes.len()
+        )));
+    }
+    bytes.copy_from_slice(&scratch.as_slice()[head_skip..head_skip + bytes.len()]);
+    Ok(())
+}
+
+/// Direct-first read usable without a store reference (prefetch workers).
+fn read_region_impl(
+    direct: Option<&File>,
+    fallback: &File,
+    bytes: &mut [u8],
+    offset: u64,
+) -> Result<()> {
+    #[cfg(unix)]
+    if let Some(direct) = direct {
+        return read_exact_at_direct(direct, bytes, offset);
+    }
+    let _ = direct;
+    read_exact_at(fallback, bytes, offset)?;
+    fadvise_dontneed(fallback, offset, bytes.len());
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_direct(path: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(path)
+        .ok()
+}
+
+#[cfg(not(unix))]
+fn open_direct(_path: &Path) -> Option<File> {
+    None
 }
 
 /// Drop the just-read file range from page cache. Streaming memory accounting only
