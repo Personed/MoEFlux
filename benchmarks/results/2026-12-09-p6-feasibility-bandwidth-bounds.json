@@ -134,5 +134,11 @@
       }
     },
     "explanation": "reuse is dominated by short cross-token temporal distance, which LRU already captures; frequency policies crowd out experts needed for the next token. Eviction policy is not the lever \u2014 residency size and prefetch overlap are."
+  },
+  "vram_pinning_plan_target": {
+    "method": "frequency-ranked global expert slots from real 120B routing trace; slot = full expert MLP (gate+up+down, 13.2MB)",
+    "finding": "465 hottest slots (6 GiB VRAM budget) cover 51.5% of expert uses on the trace; distribution 7-18 slots per layer",
+    "implication": "on target hardware, VRAM pinning could serve ~half of expert uses at zero RAM/disk cost per token; residual streaming traffic after RAM cache composition is the remaining bound \u2014 rough best-case exact-mode estimate rises to ~12-16 tok/s with perfect overlap, still far below 40",
+    "caveat": "single-prompt trace; frequency distribution is workload-dependent; pinning must adapt or be workload-specific"
   }
 }
