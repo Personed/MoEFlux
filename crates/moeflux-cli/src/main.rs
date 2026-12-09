@@ -261,6 +261,12 @@ fn kv_cache_bytes(config: &moeflux_model::GptOssConfig, max_positions: usize) ->
         .sum()
 }
 
+fn model_gpu_expert_bytes() -> u64 {
+    GPU_EXPERT_TIER_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static GPU_EXPERT_TIER_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn memory_budget_report(
     config: &moeflux_model::GptOssConfig,
     max_positions: usize,
@@ -279,15 +285,18 @@ fn memory_budget_report(
     } else {
         0
     };
-    let controlled_total = kv + logits + scratch + expert_cache_bytes as u64 + gpu_head_bytes;
+    let gpu_expert_bytes = model_gpu_expert_bytes();
+    let controlled_total =
+        kv + logits + scratch + expert_cache_bytes as u64 + gpu_head_bytes + gpu_expert_bytes;
     serde_json::json!({
         "kv_cache_bytes": kv,
         "logits_bytes": logits,
         "per_forward_scratch_bytes_estimate": scratch,
         "expert_cache_capacity_bytes": expert_cache_bytes,
         "gpu_head_weight_bytes_host_visible": gpu_head_bytes,
+        "gpu_expert_vram_bytes": gpu_expert_bytes,
         "controlled_total_bytes": controlled_total,
-        "uncontrolled_note": "dense weight page cache, tokenizer tables and OS memory are outside this accounting; page-cache control is best-effort posix_fadvise(DONTNEED); pages still referenced by the shard mmap may survive, so residual page-cache help cannot be fully excluded on this VM",
+        "uncontrolled_note": "dense weight page cache (non-expert tensors are mmapd), tokenizer tables and OS memory are outside this accounting; expert streaming uses O_DIRECT so no expert byte persists as hidden page-cache memory",
     })
 }
 
@@ -397,6 +406,7 @@ fn generate_smoke(
         let (pinned, bytes) = model.enable_gpu_experts(&selected, budget)?;
         gpu_experts_pinned = pinned;
         gpu_expert_vram_bytes = bytes;
+        GPU_EXPERT_TIER_BYTES.store(bytes, std::sync::atomic::Ordering::Relaxed);
     }
     let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path).map_err(|error| {
         MoefluxError::InvalidInput(format!(
