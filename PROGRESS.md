@@ -106,3 +106,10 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 ## 2026-12-09 (12) — O_DIRECT expert streaming: page-cache-free memory accounting
 
 - All expert reads now bypass the kernel page cache via O_DIRECT with 4096-aligned enclosing-range reads (expert spans are misaligned by design); fallback to fadvise path where unsupported. This is the real memory-cap honesty mechanism: no expert byte can persist as hidden page-cache memory, satisfying the "no hidden RAM" constraint structurally rather than by measurement. Baseline tokens exact; throughput unchanged on VM.
+
+## 2026-12-09 (13) — controlled capped A/B: parity with llama.cpp; cache model quantitatively validated
+
+- Controlled cgroup-capped (13.5GB, no swap) comparison, full 120B, same VM: llama.cpp 2.02 tok/s (tg16) vs MoEFlux 1.66 baseline → 1.96 tok/s at 9GiB cache — **parity reached on CPU-only** (`benchmarks/results/2026-12-09-p0-capped-ab-comparison.json`, `2026-12-09-p6-capacity-overlap-iterations.json`).
+- Async pipelined prefetch experiment: negative (0.60 tok/s), reverted; sync burst prefetch superior in the capped regime. Negative iteration recorded per contract.
+- Cache capacity confirmed as dominant lever; measured disk traffic 0.80 GB/token at 9GiB vs 0.83 predicted by the LRU trace simulation — the cache model is quantitatively validated against reality.
+- Quality parity (P5.5): top-5 logit sets identical to llama.cpp on all 5 held-out prompts; argmax 4/5 (near-tie noise). O_DIRECT streaming: page-cache-free accounting. `scripts/target-validation.sh` ready for the qualifying machine.
