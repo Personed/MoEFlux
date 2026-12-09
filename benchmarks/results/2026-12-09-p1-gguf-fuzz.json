@@ -1,0 +1,13 @@
+{
+  "experiment": "GGUF malformed-input fuzz robustness (BENCHMARK.md requirement)",
+  "date": "2026-12-09",
+  "status": "validated CPU",
+  "method": "scripts/fuzz_gguf.py \u2014 54 mutations: truncation sweep, random header bitflips, huge tensor/kv counts, bad magic, bad version, zeroed metadata",
+  "result": {
+    "mutations": 54,
+    "panics_or_hangs": 0,
+    "clean_errors": 54,
+    "incorrectly_parsed": 0
+  },
+  "conclusion": "parser fails closed on all tested corruption classes \u2014 no panics, crashes, hangs or acceptance of malformed storage records"
+}
