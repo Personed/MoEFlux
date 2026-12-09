@@ -601,13 +601,15 @@ impl GptOssModel {
             }
             let triple = moeflux_vulkan::compute::ExpertGpuTriple::upload(
                 &ctx,
-                quant_of(gate_quant)?,
-                quant_of(down_quant)?,
-                &gate_bytes,
-                &up_bytes,
-                &down_bytes,
-                gate_out as usize,
-                gate_in as usize,
+                &moeflux_vulkan::compute::ExpertGpuTripleSpec {
+                    quant_gate_up: quant_of(gate_quant)?,
+                    quant_down: quant_of(down_quant)?,
+                    gate_weights: &gate_bytes,
+                    up_weights: &up_bytes,
+                    down_weights: &down_bytes,
+                    ffn_len: gate_out as usize,
+                    embedding_len: gate_in as usize,
+                },
             )?;
             let triple_bytes = triple.vram_bytes();
             if vram_bytes + triple_bytes > vram_budget_bytes {

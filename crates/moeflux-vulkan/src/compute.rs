@@ -676,27 +676,41 @@ pub struct ExpertGpuTriple {
     pub down: PersistentMatvec,
 }
 
+/// Packed inputs for uploading one expert MLP to device memory.
+pub struct ExpertGpuTripleSpec<'a> {
+    pub quant_gate_up: QuantKind,
+    pub quant_down: QuantKind,
+    pub gate_weights: &'a [u8],
+    pub up_weights: &'a [u8],
+    pub down_weights: &'a [u8],
+    pub ffn_len: usize,
+    pub embedding_len: usize,
+}
+
 impl ExpertGpuTriple {
-    pub fn upload(
-        ctx: &VulkanContext,
-        quant_gate_up: QuantKind,
-        quant_down: QuantKind,
-        gate_weights: &[u8],
-        up_weights: &[u8],
-        down_weights: &[u8],
-        ffn_len: usize,
-        embedding_len: usize,
-    ) -> Result<Self> {
+    pub fn upload(ctx: &VulkanContext, spec: &ExpertGpuTripleSpec<'_>) -> Result<Self> {
         Ok(Self {
             gate: PersistentMatvec::upload(
                 ctx,
-                quant_gate_up,
-                gate_weights,
-                ffn_len,
-                embedding_len,
+                spec.quant_gate_up,
+                spec.gate_weights,
+                spec.ffn_len,
+                spec.embedding_len,
             )?,
-            up: PersistentMatvec::upload(ctx, quant_gate_up, up_weights, ffn_len, embedding_len)?,
-            down: PersistentMatvec::upload(ctx, quant_down, down_weights, embedding_len, ffn_len)?,
+            up: PersistentMatvec::upload(
+                ctx,
+                spec.quant_gate_up,
+                spec.up_weights,
+                spec.ffn_len,
+                spec.embedding_len,
+            )?,
+            down: PersistentMatvec::upload(
+                ctx,
+                spec.quant_down,
+                spec.down_weights,
+                spec.embedding_len,
+                spec.ffn_len,
+            )?,
         })
     }
 
