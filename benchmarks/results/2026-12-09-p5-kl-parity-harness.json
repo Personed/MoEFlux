@@ -45,5 +45,10 @@
     "proposed BENCHMARK.md threshold mean KL <= 0.01 nats: measured 0.0209 approx \u2014 near threshold; two of four prompts below 0.01. FP non-associativity noise floor between different kernel orderings is unmeasured (requires llama-vs-llama control); logit abs diffs 0.04-0.32 are consistent with kernel-ordering noise characterized earlier",
     "teacher-forced multi-token NLL/PPL not yet measured \u2014 single-position distributions only"
   ],
-  "raw": "benchmarks/raw/llama-probe-logits.jsonl + benchmarks/raw/moeflux-quality-batch.json"
+  "raw": "benchmarks/raw/llama-probe-logits.jsonl + benchmarks/raw/moeflux-quality-batch.json",
+  "noise_floor_control": {
+    "method": "same llama.cpp probe run at 1/4/8 threads on the same prompt",
+    "result": "bit-identical logits across thread counts (max abs diff 0.0, KL 0.0000) \u2014 ggml is deterministic w.r.t. threading",
+    "implication": "the 0.04-0.32 logit delta vs moeflux is NOT threading noise. It is either fp32 accumulation-order differences across implementation-specific kernel structure or small systematic precision-path differences (norms/rope/softmax ordering). Magnitudes exceed pure fp32 reordering estimates for 2880-length dots, suggesting a systematic precision-path component; end-to-end greedy parity (identical tokens, argmax 4/4, coherent equivalent generations) bounds the semantic impact. Documented honestly as an open precision-path investigation, not blocking correctness claims at the token level."
+  }
 }
