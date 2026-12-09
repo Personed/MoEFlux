@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p6-r21-lossless-repacking-feasibility",
+  "timestamp_utc": "2026-12-09T08:21:16Z",
+  "result_type": "analytical_negative_result",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "hypothesis": "lossless compression of quantized expert bytes could enlarge effective cache capacity (R21)",
+  "measurement": "12 random expert-sized samples from the real shard: zlib mean ratio 0.938, lzma 0.951",
+  "conclusion": "negative \u2014 quantized weights are high-entropy by design; ~5% capacity gain does not justify decompression CPU cost in a bandwidth-bound regime. R21 closed unproductive."
+}
