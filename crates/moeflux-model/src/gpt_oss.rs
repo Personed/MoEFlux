@@ -8,7 +8,6 @@ use std::fs::File;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 pub struct GptOssModel {
     shards: GgufShardSet,
@@ -28,7 +27,6 @@ pub struct StreamingExpertStore {
     files: Vec<File>,
     cache: BoundedExpertCache,
     model_fingerprint: String,
-    fetch_lock: Mutex<()>,
 }
 
 impl StreamingExpertStore {
@@ -45,7 +43,6 @@ impl StreamingExpertStore {
                 .map(|path| path.display().to_string())
                 .collect::<Vec<_>>()
                 .join("|"),
-            fetch_lock: Mutex::new(()),
         })
     }
 
@@ -81,10 +78,15 @@ impl StreamingExpertStore {
             expert: expert as u32,
             quant: format!("{:?}:{}", tensor.quant_type, tensor.name),
         };
-        let _guard = self.fetch_lock.lock().expect("expert fetch mutex poisoned");
-        let lease = if self.cache.get(&key).is_some() {
-            self.cache.pin(&key)?
-        } else {
+        for _attempt in 0..4 {
+            if self.cache.get(&key).is_some() {
+                if let Ok(lease) = self.cache.pin(&key) {
+                    if let Some(bytes) = lease.bytes() {
+                        return Ok((lease, bytes));
+                    }
+                }
+                continue;
+            }
             let mut bytes = vec![0_u8; expert_len];
             let offset =
                 tensor
@@ -98,13 +100,66 @@ impl StreamingExpertStore {
             })?;
             read_exact_at(file, &mut bytes, offset)?;
             self.cache.record_miss_bytes(expert_len as u64);
-            self.cache.insert(key.clone(), bytes.into())?;
-            self.cache.pin(&key)?
+            let arc: std::sync::Arc<[u8]> = bytes.into();
+            if self.cache.insert(key.clone(), arc).is_ok() {
+                if let Ok(lease) = self.cache.pin(&key) {
+                    if let Some(bytes) = lease.bytes() {
+                        return Ok((lease, bytes));
+                    }
+                }
+                continue;
+            }
+            if self.cache.contains(&key) {
+                continue;
+            }
+            return Err(MoefluxError::BudgetExceeded(format!(
+                "expert {} bytes could not be cached or pinned",
+                key.expert
+            )));
+        }
+        Err(MoefluxError::InvalidInput(format!(
+            "expert {} cache lease could not be established after retries",
+            key.expert
+        )))
+    }
+
+    /// Load one expert matrix into the cache if absent. Used for parallel layer prefetch;
+    /// exact bytes of the originally selected expert, never a substitute.
+    pub fn prefetch(&self, file_index: usize, tensor: &TensorInfo, expert: usize) -> Result<()> {
+        let input_len = tensor.dimensions[0] as usize;
+        let output_len = tensor.dimensions[1] as usize;
+        let row_bytes = tensor.quant_type.byte_len(input_len as u64)? as usize;
+        let expert_len = row_bytes
+            .checked_mul(output_len)
+            .ok_or_else(|| MoefluxError::InvalidFormat("expert byte length overflow".into()))?;
+        let layer = tensor
+            .name
+            .strip_prefix("blk.")
+            .and_then(|rest| rest.split('.').next())
+            .and_then(|part| part.parse::<u32>().ok())
+            .unwrap_or(0);
+        let key = ExpertKey {
+            model_fingerprint: self.model_fingerprint.clone(),
+            layer,
+            expert: expert as u32,
+            quant: format!("{:?}:{}", tensor.quant_type, tensor.name),
         };
-        let bytes = lease.bytes().ok_or_else(|| {
-            MoefluxError::InvalidInput("pinned expert bytes missing from cache".into())
+        if self.cache.contains(&key) {
+            return Ok(());
+        }
+        let mut bytes = vec![0_u8; expert_len];
+        let offset = tensor
+            .data_offset
+            .checked_add((expert as u64).checked_mul(expert_len as u64).ok_or_else(
+                || MoefluxError::InvalidFormat("expert offset overflow".into()),
+            )?)
+            .ok_or_else(|| MoefluxError::InvalidFormat("expert offset overflow".into()))?;
+        let file = self.files.get(file_index).ok_or_else(|| {
+            MoefluxError::InvalidFormat(format!("expert file index {file_index} out of range"))
         })?;
-        Ok((lease, bytes))
+        read_exact_at(file, &mut bytes, offset)?;
+        self.cache.record_miss_bytes(expert_len as u64);
+        self.cache.insert(key, bytes.into())
     }
 }
 
@@ -125,6 +180,9 @@ fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> Result<()> {
 
 pub struct GptOssSession {
     pub position: usize,
+    pub record_routing: bool,
+    /// Flattened per-layer selected expert ids, in execution order (layer-major within each token).
+    pub routing_log: Vec<Vec<usize>>,
     k_cache: Vec<Vec<f32>>,
     v_cache: Vec<Vec<f32>>,
 }
@@ -140,6 +198,8 @@ impl GptOssSession {
             .collect();
         Self {
             position: 0,
+            record_routing: false,
+            routing_log: Vec::new(),
             k_cache,
             v_cache,
         }
@@ -205,6 +265,32 @@ impl GptOssModel {
             ExpertBackend::Mmap => None,
             ExpertBackend::Streaming(store) => Some(store.resident_bytes()),
         }
+    }
+
+    /// Prefetch all gate/up/down matrices of the given experts for one layer in parallel.
+    /// Exact selected experts only; a no-op for the mmap backend.
+    pub fn prefetch_experts(&self, layer: usize, experts: &[usize]) {
+        let ExpertBackend::Streaming(store) = &self.expert_backend else {
+            return;
+        };
+        let prefix = format!("blk.{layer}");
+        let mut jobs = Vec::new();
+        for suffix in [
+            "ffn_gate_exps.weight",
+            "ffn_up_exps.weight",
+            "ffn_down_exps.weight",
+        ] {
+            if let Ok((file_index, _, tensor)) =
+                self.tensor_entry_indexed(&format!("{prefix}.{suffix}"))
+            {
+                for &expert in experts {
+                    jobs.push((file_index, tensor, expert));
+                }
+            }
+        }
+        jobs.into_par_iter().for_each(|(file_index, tensor, expert)| {
+            let _ = store.prefetch(file_index, tensor, expert);
+        });
     }
 
     fn validate_required_tensors(&self) -> Result<()> {
@@ -385,7 +471,10 @@ pub fn forward_token(
 
         let residual = x.clone();
         let ffn_input = model.rms_norm(&x, &format!("{prefix}.post_attention_norm.weight"))?;
-        let moe_out = moe(model, layer, &ffn_input)?;
+        let (moe_out, experts) = moe(model, layer, &ffn_input)?;
+        if session.record_routing {
+            session.routing_log.push(experts);
+        }
         for (dst, (a, b)) in x.iter_mut().zip(residual.iter().zip(moe_out.iter())) {
             *dst = a + b;
         }
@@ -482,7 +571,7 @@ fn attention(
     Ok(output)
 }
 
-fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<Vec<f32>> {
+fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<(Vec<f32>, Vec<usize>)> {
     let cfg = &model.config;
     let prefix = format!("blk.{layer}");
     let mut router = model.matvec(&format!("{prefix}.ffn_gate_inp.weight"), input)?;
@@ -508,6 +597,9 @@ fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<Vec<f32>> {
         .map(|(_, value)| (*value - max_logit).exp())
         .sum::<f32>();
 
+    let selected_experts = selected.iter().map(|(expert, _)| *expert).collect::<Vec<_>>();
+    model.prefetch_experts(layer, &selected_experts);
+
     let mut output = vec![0.0_f32; cfg.embedding_length];
     for (expert, logit) in selected {
         let routing_weight = (logit - max_logit).exp() / denominator;
@@ -530,7 +622,7 @@ fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<Vec<f32>> {
             *dst += routing_weight * (value.0 + value.1);
         }
     }
-    Ok(output)
+    Ok((output, selected_experts))
 }
 
 pub fn swiglu_oai(gate: f32, up: f32, alpha: f32, limit: f32) -> f32 {

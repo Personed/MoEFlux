@@ -164,7 +164,18 @@ struct GenerateSmokeReport {
     expert_cache_capacity_bytes: Option<usize>,
     expert_cache_resident_bytes: Option<usize>,
     expert_cache_metrics: Option<moeflux_cache::CacheMetrics>,
+    routing_stats: Option<RoutingStats>,
     caveat: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct RoutingStats {
+    forwards: usize,
+    layers: usize,
+    experts_per_layer: usize,
+    mean_adjacent_token_shared_experts: f64,
+    max_adjacent_token_shared_experts: usize,
+    unique_expert_fraction: f64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -260,6 +271,49 @@ fn generate_smoke(
         .decode(&generated, false)
         .map_err(|error| MoefluxError::InvalidInput(format!("tokenizer decode failed: {error}")))?;
     let generated_len = generated.len();
+    let layers = model.config.block_count;
+    let routing_stats = if session.routing_log.len() >= layers * 2
+        && session.routing_log.len() % layers == 0
+    {
+        let forwards = session.routing_log.len() / layers;
+        let width = session.routing_log[0].len();
+        let mut overlaps = Vec::new();
+        let mut usage = vec![0_usize; model.config.expert_count * layers];
+        for token_layers in session.routing_log.chunks(layers) {
+            for (layer, experts) in token_layers.iter().enumerate() {
+                for &expert in experts {
+                    if expert < model.config.expert_count {
+                        usage[layer * model.config.expert_count + expert] += 1;
+                    }
+                }
+            }
+        }
+        for pair in session.routing_log.chunks(layers).collect::<Vec<_>>().windows(2) {
+            for layer in 0..layers {
+                let a = &pair[0][layer];
+                let b = &pair[1][layer];
+                let shared = a.iter().filter(|expert| b.contains(expert)).count();
+                overlaps.push(shared);
+            }
+        }
+        let mean_overlap = if overlaps.is_empty() {
+            0.0
+        } else {
+            overlaps.iter().sum::<usize>() as f64 / overlaps.len() as f64
+        };
+        let max_overlap = overlaps.iter().copied().max().unwrap_or(0);
+        let used = usage.iter().filter(|count| **count > 0).count();
+        Some(RoutingStats {
+            forwards,
+            layers,
+            experts_per_layer: width,
+            mean_adjacent_token_shared_experts: mean_overlap,
+            max_adjacent_token_shared_experts: max_overlap,
+            unique_expert_fraction: used as f64 / (layers * model.config.expert_count) as f64,
+        })
+    } else {
+        None
+    };
     let report = GenerateSmokeReport {
         schema_version: 1,
         result_type: "greedy_generate_smoke",
@@ -283,6 +337,7 @@ fn generate_smoke(
         expert_cache_capacity_bytes: (!mmap_experts).then_some(expert_cache_mib * 1024 * 1024),
         expert_cache_resident_bytes: model.expert_cache_resident_bytes(),
         expert_cache_metrics: model.expert_cache_metrics(),
+        routing_stats,
         caveat: "short greedy smoke path on non-target hardware; token-by-token prefill is correctness-oriented and not a qualifying throughput benchmark",
     };
     println!(

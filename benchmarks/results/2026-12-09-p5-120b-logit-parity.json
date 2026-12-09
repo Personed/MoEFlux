@@ -1,0 +1,393 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p5-120b-logit-parity-moeflux-vs-llamacpp",
+  "timestamp_utc": "2026-12-09T05:47:53Z",
+  "commit": "5171335-plus-routing-stats",
+  "hypothesis": "MoEFlux Rust forward pass on the full 120B two-shard checkpoint reproduces llama.cpp greedy logits for the same raw prompt within kernel-ordering tolerance.",
+  "result_type": "real_inference_cpu_vm_parity",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "method": "raw prompt \"Hello, world!\" without BOS; llama.cpp pinned d264076 logit_dump harness, use_extra_bufts=false; MoEFlux generate-smoke streaming backend; compare final-prompt-position logits",
+  "llama_cpp": {
+    "fnv1a64": "8fe49765cd15e601",
+    "top": [
+      {
+        "rank": 0,
+        "token": 12263,
+        "logit": 13.6915264
+      },
+      {
+        "rank": 1,
+        "token": 1328,
+        "logit": 13.4769068
+      },
+      {
+        "rank": 2,
+        "token": 7497,
+        "logit": 12.8208437
+      },
+      {
+        "rank": 3,
+        "token": 63,
+        "logit": 11.7988453
+      },
+      {
+        "rank": 4,
+        "token": 220,
+        "logit": 11.6792994
+      },
+      {
+        "rank": 5,
+        "token": 1542,
+        "logit": 11.6023483
+      },
+      {
+        "rank": 6,
+        "token": 5738,
+        "logit": 11.5982685
+      },
+      {
+        "rank": 7,
+        "token": 5994,
+        "logit": 11.4886961
+      },
+      {
+        "rank": 8,
+        "token": 4017,
+        "logit": 11.48386
+      },
+      {
+        "rank": 9,
+        "token": 6638,
+        "logit": 11.2978811
+      },
+      {
+        "rank": 10,
+        "token": 4050,
+        "logit": 11.2077742
+      },
+      {
+        "rank": 11,
+        "token": 10924,
+        "logit": 11.1940765
+      },
+      {
+        "rank": 12,
+        "token": 52121,
+        "logit": 11.1137991
+      },
+      {
+        "rank": 13,
+        "token": 279,
+        "logit": 11.0696373
+      },
+      {
+        "rank": 14,
+        "token": 8132,
+        "logit": 10.9932194
+      },
+      {
+        "rank": 15,
+        "token": 9835,
+        "logit": 10.9374619
+      },
+      {
+        "rank": 16,
+        "token": 3253,
+        "logit": 10.9288788
+      },
+      {
+        "rank": 17,
+        "token": 10990,
+        "logit": 10.9146204
+      },
+      {
+        "rank": 18,
+        "token": 10477,
+        "logit": 10.9125681
+      },
+      {
+        "rank": 19,
+        "token": 6120,
+        "logit": 10.8930531
+      }
+    ]
+  },
+  "moeflux": {
+    "fnv1a64": "c873d7270c0d399f",
+    "top": [
+      {
+        "token": 12263,
+        "logit": 13.742033
+      },
+      {
+        "token": 1328,
+        "logit": 13.523297
+      },
+      {
+        "token": 7497,
+        "logit": 12.833691
+      },
+      {
+        "token": 63,
+        "logit": 11.851433
+      },
+      {
+        "token": 220,
+        "logit": 11.697205
+      },
+      {
+        "token": 5738,
+        "logit": 11.621779
+      },
+      {
+        "token": 1542,
+        "logit": 11.606783
+      },
+      {
+        "token": 4017,
+        "logit": 11.432934
+      },
+      {
+        "token": 5994,
+        "logit": 11.405708
+      },
+      {
+        "token": 6638,
+        "logit": 11.334504
+      },
+      {
+        "token": 4050,
+        "logit": 11.23595
+      },
+      {
+        "token": 10924,
+        "logit": 11.188998
+      },
+      {
+        "token": 52121,
+        "logit": 11.133659
+      },
+      {
+        "token": 279,
+        "logit": 11.090174
+      },
+      {
+        "token": 8132,
+        "logit": 11.011616
+      },
+      {
+        "token": 3253,
+        "logit": 10.96067
+      },
+      {
+        "token": 10990,
+        "logit": 10.958587
+      },
+      {
+        "token": 9835,
+        "logit": 10.93905
+      },
+      {
+        "token": 10477,
+        "logit": 10.912119
+      },
+      {
+        "token": 6120,
+        "logit": 10.901673
+      }
+    ]
+  },
+  "comparison": [
+    {
+      "rank": 0,
+      "llama_token": 12263,
+      "moeflux_token": 12263,
+      "llama_logit": 13.6915264,
+      "moeflux_logit": 13.742033,
+      "abs_diff": 0.050506599999998514,
+      "token_match": true
+    },
+    {
+      "rank": 1,
+      "llama_token": 1328,
+      "moeflux_token": 1328,
+      "llama_logit": 13.4769068,
+      "moeflux_logit": 13.523297,
+      "abs_diff": 0.04639019999999938,
+      "token_match": true
+    },
+    {
+      "rank": 2,
+      "llama_token": 7497,
+      "moeflux_token": 7497,
+      "llama_logit": 12.8208437,
+      "moeflux_logit": 12.833691,
+      "abs_diff": 0.012847300000000672,
+      "token_match": true
+    },
+    {
+      "rank": 3,
+      "llama_token": 63,
+      "moeflux_token": 63,
+      "llama_logit": 11.7988453,
+      "moeflux_logit": 11.851433,
+      "abs_diff": 0.052587700000000126,
+      "token_match": true
+    },
+    {
+      "rank": 4,
+      "llama_token": 220,
+      "moeflux_token": 220,
+      "llama_logit": 11.6792994,
+      "moeflux_logit": 11.697205,
+      "abs_diff": 0.017905600000000632,
+      "token_match": true
+    },
+    {
+      "rank": 5,
+      "llama_token": 1542,
+      "moeflux_token": 5738,
+      "llama_logit": 11.6023483,
+      "moeflux_logit": 11.621779,
+      "abs_diff": 0.01943070000000091,
+      "token_match": false
+    },
+    {
+      "rank": 6,
+      "llama_token": 5738,
+      "moeflux_token": 1542,
+      "llama_logit": 11.5982685,
+      "moeflux_logit": 11.606783,
+      "abs_diff": 0.008514500000000425,
+      "token_match": false
+    },
+    {
+      "rank": 7,
+      "llama_token": 5994,
+      "moeflux_token": 4017,
+      "llama_logit": 11.4886961,
+      "moeflux_logit": 11.432934,
+      "abs_diff": 0.055762100000000814,
+      "token_match": false
+    },
+    {
+      "rank": 8,
+      "llama_token": 4017,
+      "moeflux_token": 5994,
+      "llama_logit": 11.48386,
+      "moeflux_logit": 11.405708,
+      "abs_diff": 0.07815199999999933,
+      "token_match": false
+    },
+    {
+      "rank": 9,
+      "llama_token": 6638,
+      "moeflux_token": 6638,
+      "llama_logit": 11.2978811,
+      "moeflux_logit": 11.334504,
+      "abs_diff": 0.036622900000001124,
+      "token_match": true
+    },
+    {
+      "rank": 10,
+      "llama_token": 4050,
+      "moeflux_token": 4050,
+      "llama_logit": 11.2077742,
+      "moeflux_logit": 11.23595,
+      "abs_diff": 0.028175800000001416,
+      "token_match": true
+    },
+    {
+      "rank": 11,
+      "llama_token": 10924,
+      "moeflux_token": 10924,
+      "llama_logit": 11.1940765,
+      "moeflux_logit": 11.188998,
+      "abs_diff": 0.005078499999999764,
+      "token_match": true
+    },
+    {
+      "rank": 12,
+      "llama_token": 52121,
+      "moeflux_token": 52121,
+      "llama_logit": 11.1137991,
+      "moeflux_logit": 11.133659,
+      "abs_diff": 0.019859900000000152,
+      "token_match": true
+    },
+    {
+      "rank": 13,
+      "llama_token": 279,
+      "moeflux_token": 279,
+      "llama_logit": 11.0696373,
+      "moeflux_logit": 11.090174,
+      "abs_diff": 0.020536699999999186,
+      "token_match": true
+    },
+    {
+      "rank": 14,
+      "llama_token": 8132,
+      "moeflux_token": 8132,
+      "llama_logit": 10.9932194,
+      "moeflux_logit": 11.011616,
+      "abs_diff": 0.018396600000000873,
+      "token_match": true
+    },
+    {
+      "rank": 15,
+      "llama_token": 9835,
+      "moeflux_token": 3253,
+      "llama_logit": 10.9374619,
+      "moeflux_logit": 10.96067,
+      "abs_diff": 0.02320809999999973,
+      "token_match": false
+    },
+    {
+      "rank": 16,
+      "llama_token": 3253,
+      "moeflux_token": 10990,
+      "llama_logit": 10.9288788,
+      "moeflux_logit": 10.958587,
+      "abs_diff": 0.029708199999999962,
+      "token_match": false
+    },
+    {
+      "rank": 17,
+      "llama_token": 10990,
+      "moeflux_token": 9835,
+      "llama_logit": 10.9146204,
+      "moeflux_logit": 10.93905,
+      "abs_diff": 0.024429599999999496,
+      "token_match": false
+    },
+    {
+      "rank": 18,
+      "llama_token": 10477,
+      "moeflux_token": 10477,
+      "llama_logit": 10.9125681,
+      "moeflux_logit": 10.912119,
+      "abs_diff": 0.0004490999999990919,
+      "token_match": true
+    },
+    {
+      "rank": 19,
+      "llama_token": 6120,
+      "moeflux_token": 6120,
+      "llama_logit": 10.8930531,
+      "moeflux_logit": 10.901673,
+      "abs_diff": 0.008619900000001124,
+      "token_match": true
+    }
+  ],
+  "max_abs_logit_diff_top20": 0.07815199999999933,
+  "findings": [
+    "Top-20 token SETS identical; top-5 ordering identical; greedy argmax identical.",
+    "Tail ordering swaps occur only among tokens with logit gaps smaller than the cross-implementation numerical noise (~0.08 max abs diff), consistent with the F32/flash-attention/kernel-ordering differences characterized on 20B."
+  ],
+  "limitations": [
+    "Single short prompt; not bitwise equality; VM only."
+  ],
+  "top20_token_set_identical": true,
+  "top5_order_match": true
+}
