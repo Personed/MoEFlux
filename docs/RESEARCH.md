@@ -63,3 +63,7 @@ Read source/license before incorporating code. Papers and third-party results ar
 - **R15**: ring KV validated coherent across the sliding-window boundary in a 256-token run.
 - **R14**: batched MoE matvec (dequantize-once, multi-input) gives 1.87x prefill speedup at 120 tokens; scalar multi-input variant was slower (0.68x) — recorded negative result.
 - llama.cpp baseline note: default build cannot even load 120B MXFP4 in ~31 GiB RAM without `--no-repack` (60.9 GB CPU_REPACK allocation); preliminary partial generation rate 0.5 tok/s vs MoEFlux 1.87 tok/s on the same uncontended VM — controlled capped-memory comparison still pending.
+
+## P7 reduced-topk approximate modes (2026-12-09)
+
+Measured on full verified 120B: reducing active experts per token from native 4 to 2 yields 1.72x decode speedup (2.87 vs 1.67 tok/s VM-uncapped); top-1 yields 2.16x (3.61 tok/s). Bandwidth re-derivation at 40 tok/s: exact mode needs 74 GB/s RAM traffic (impossible, DDR4 ceiling 51); top-1 drops this to 19 GB/s worst-case and ~5 GB/s SSD with oracle pinning — making 40 tok/s theoretically accessible **only in approximate mode, and only if quality holds**. Exact-mode conclusion unchanged: 40 tok/s is physically unreachable on target hardware; best exact estimate remains ~5-16 tok/s. See `benchmarks/results/2026-12-09-p7-reduced-topk-frontier.json`.

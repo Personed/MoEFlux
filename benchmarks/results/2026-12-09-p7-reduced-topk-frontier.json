@@ -1,0 +1,48 @@
+{
+  "experiment": "P7 experimental reduced-topk approximate modes: quality/speed frontier",
+  "date": "2026-12-09",
+  "status": "validated full-model (speed), quality assessment in progress",
+  "label": "EXPERIMENTAL approximate \u2014 NOT qualifying evidence; exact-mode numbers unchanged",
+  "model": "full verified 120B, MXFP4",
+  "measured_24tok": {
+    "exact_k4": {
+      "decode_tps": 1.67,
+      "tokens_match_reference": true
+    },
+    "exp_k2": {
+      "decode_tps": 2.87,
+      "speedup": 1.72,
+      "divergence_at_token": 1
+    },
+    "exp_k1": {
+      "decode_tps": 3.61,
+      "speedup": 2.16,
+      "divergence_at_token": 1
+    }
+  },
+  "bandwidth_rederivation_at_40toks": {
+    "assumptions": "slot 13.2MB, 36 layers, oracle pinning residual 27% of traffic, VRAM execution covers 51.5% of uses",
+    "exact_k4": {
+      "ram_gbs": 74,
+      "ssd_gbs": 20.0,
+      "verdict": "impossible: RAM alone exceeds 51 GB/s DDR4 theoretical"
+    },
+    "exp_k2": {
+      "ram_gbs": 37,
+      "ram_with_vram_gbs": 18,
+      "ssd_gbs": 10.0,
+      "verdict": "borderline-plausible with VRAM execution; SSD still 2-7x over typical NVMe"
+    },
+    "exp_k1": {
+      "ram_gbs": 19,
+      "ram_with_vram_gbs": 9,
+      "ssd_gbs": 5.0,
+      "verdict": "40 tok/s theoretically accessible bandwidth-wise IF output quality holds \u2014 decisive open question is quality, not bandwidth"
+    }
+  },
+  "notes": [
+    "speedup is sublinear in k reduction because dense tensors, attention, KV and compute are constant per token",
+    "greedy divergence at token 1 does not imply worse quality \u2014 it is a different sample path; quality judged on content of longer generations",
+    "pinning coverage of uses improves as k decreases because router frequency mass concentrates on fewer experts"
+  ]
+}
