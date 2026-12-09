@@ -107,5 +107,32 @@
   ],
   "limitations": [
     "117-token single-prompt trace; routing distribution is text-dependent; steady-state effects of longer sessions unmeasured; simulation assumes instant policy adaptation."
-  ]
+  ],
+  "eviction_policy_experiment": {
+    "hypothesis": "frequency-aware eviction or admission filtering could approach the oracle pinning bound",
+    "result": "negative \u2014 plain LRU best; LFU-with-decay and frequency-admission LRU both worse at every size",
+    "hit_ratios_by_mib": {
+      "2048": {
+        "lru": 0.283,
+        "lfu_decay": 0.057,
+        "admission_lru": 0.265
+      },
+      "4096": {
+        "lru": 0.383,
+        "lfu_decay": 0.251,
+        "admission_lru": 0.371
+      },
+      "8192": {
+        "lru": 0.563,
+        "lfu_decay": 0.463,
+        "admission_lru": 0.54
+      },
+      "12288": {
+        "lru": 0.652,
+        "lfu_decay": 0.609,
+        "admission_lru": 0.611
+      }
+    },
+    "explanation": "reuse is dominated by short cross-token temporal distance, which LRU already captures; frequency policies crowd out experts needed for the next token. Eviction policy is not the lever \u2014 residency size and prefetch overlap are."
+  }
 }
