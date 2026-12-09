@@ -1,0 +1,48 @@
+{
+  "manifest_version": 1,
+  "resolved_at_utc": "2026-12-09T04:35:00Z",
+  "models": [
+    {
+      "role": "bringup_modified",
+      "repository": "bartowski/p-e-w_gpt-oss-20b-heretic-GGUF",
+      "revision": "7d1cdd0b512682dae86ea5e6064dad760ca76815",
+      "files": [
+        {
+          "path": "p-e-w_gpt-oss-20b-heretic-MXFP4_MOE.gguf",
+          "bytes": 12109566944,
+          "sha256": "33ebc3cd35d2ef4ac04702934df48007c16a6d24ce9f1a9f07182df131684f89"
+        }
+      ]
+    },
+    {
+      "role": "target_modified",
+      "repository": "bartowski/kldzj_gpt-oss-120b-heretic-v2-GGUF",
+      "revision": "052a858e93be93ec15bf51275421dd9ade27381f",
+      "files": [
+        {
+          "path": "kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00001-of-00002.gguf",
+          "bytes": 39815567712,
+          "sha256": "f04dc7f69cf248b6a8d082b621002a93914330aa2e747b8bfde5c8db57e8d3bd"
+        },
+        {
+          "path": "kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00002-of-00002.gguf",
+          "bytes": 23571779104,
+          "sha256": "08ff2a257f42118382353f69b765a6301f8a02b5db3cf99e28458f332145ef1c"
+        }
+      ]
+    },
+    {
+      "role": "official_control_20b",
+      "repository": "openai/gpt-oss-20b",
+      "revision": "6cee5e81ee83917806bbde320786a8fb61efebee",
+      "files": []
+    },
+    {
+      "role": "official_control_120b",
+      "repository": "openai/gpt-oss-120b",
+      "revision": "b5c939de8f754692c1647ca79fbf85e8c1e70f8a",
+      "files": []
+    }
+  ],
+  "notes": "SHA-256 values are Hugging Face LFS object hashes resolved through the public API; verify downloaded bytes locally before use. Do not treat modified checkpoints as official controls."
+}

@@ -1,0 +1,45 @@
+{
+  "hypothesis": "R02 harness can measure positional reads at GPT-OSS expert-record size with bounded queue depth",
+  "result_type": "synthetic",
+  "random_result": {
+    "block_bytes": 4406400,
+    "effective_bytes_per_second": 10831379142.515818,
+    "elapsed_ns": 26036352,
+    "file": "/tmp/moeflux-io-probe.bin",
+    "file_bytes": 268435456,
+    "note": "non-destructive buffered positional-read probe; page-cache state unknown unless separately controlled",
+    "pattern": "deterministic-random-blocks",
+    "queue_depth": 16,
+    "reads": 64,
+    "result_type": "synthetic_io_probe",
+    "schema_version": 1,
+    "workers": 4
+  },
+  "sequential_result": {
+    "block_bytes": 4406400,
+    "effective_bytes_per_second": 12189195812.764767,
+    "elapsed_ns": 23136030,
+    "file": "/tmp/moeflux-io-probe.bin",
+    "file_bytes": 268435456,
+    "note": "non-destructive buffered positional-read probe; page-cache state unknown unless separately controlled",
+    "pattern": "sequential-blocks-mod-file",
+    "queue_depth": 16,
+    "reads": 64,
+    "result_type": "synthetic_io_probe",
+    "schema_version": 1,
+    "workers": 4
+  },
+  "commands": [
+    "dd if=/dev/zero of=/tmp/moeflux-io-probe.bin bs=1M count=256",
+    "cargo run -q -p moeflux-cli -- bench-io --file /tmp/moeflux-io-probe.bin --block-bytes 4406400 --reads 64 --workers 4 --queue-depth 16",
+    "same with --sequential"
+  ],
+  "limitations": [
+    "VM disk and page-cache behavior are not target SSD evidence",
+    "file was newly written and likely cache-hot; numbers validate harness plumbing, not hardware capability"
+  ],
+  "schema_version": 1,
+  "experiment_id": "2026-12-09-r02-io-probe-smoke",
+  "commit": "75cb1034fed4a3c9af722558c77fb68d638b1f31",
+  "timestamp_utc": "2026-12-09T04:46:24Z"
+}

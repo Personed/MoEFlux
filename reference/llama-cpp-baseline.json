@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "resolved_at_utc": "2026-12-09T04:40:00Z",
+  "repository": "https://github.com/ggml-org/llama.cpp.git",
+  "pinned_commit": "d2640767401fd480bd939b18209b460b57a648a4",
+  "resolution_method": "git ls-remote refs/heads/master",
+  "build": {
+    "cmake_configure": "cmake -S . -B build -DGGML_VULKAN=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=ON",
+    "cmake_build": "cmake --build build --config Release -j",
+    "notes": "Resolve runtime flags from the pinned binary's --help. Record whether MoE cache, direct I/O and Vulkan support are actually compiled and enabled."
+  }
+}

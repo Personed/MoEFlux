@@ -1,0 +1,5 @@
+{"id":"heldout-code-001","category":"code","prompt":"Write a Rust function that parses a little-endian u32 and explain its error behavior.","split":"test"}
+{"id":"heldout-math-001","category":"math","prompt":"A disk streams 512 MiB in 2.0 seconds. What is the sustained bandwidth in MiB/s? Show the calculation.","split":"test"}
+{"id":"heldout-summary-001","category":"summarization","prompt":"Summarize in three bullets: sparse mixture-of-experts models activate a small subset of parameters per token, but all experts must remain accessible.","split":"test"}
+{"id":"heldout-text-001","category":"text","prompt":"Write a concise commit message for a change that adds bounds validation to a binary model parser.","split":"test"}
+{"id":"heldout-reasoning-001","category":"reasoning","prompt":"A cache holds 8 GiB and a stream requests uniformly random objects from a 64 GiB store. Ignoring metadata, what fraction of requests hit if objects are small and uniformly sized?","split":"test"}

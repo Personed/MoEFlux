@@ -1,0 +1,31 @@
+{
+  "hypothesis": "P1 scalar and AVX2/FMA MXFP4 kernels agree with dequantized oracle within fixed tolerance",
+  "result_type": "synthetic",
+  "raw_result": {
+    "dense_dispatch": 37.44994354248047,
+    "dispatch": 37.44997024536133,
+    "max_abs_error_vs_oracle": 7.62939453125e-06,
+    "oracle": 37.44997787475586,
+    "passed": true,
+    "result_type": "synthetic_kernel_selftest",
+    "scalar": 37.44995880126953,
+    "schema_version": 1,
+    "synthetic_timing": {
+      "dispatch_ns_per_dot": 44443.06,
+      "elements_per_dot": 4096,
+      "note": "small in-cache synthetic probe; not model inference and not a throughput result",
+      "scalar_ns_per_dot": 54485.395
+    }
+  },
+  "commands": [
+    "cargo test --workspace",
+    "cargo run -q -p moeflux-cli -- kernel-selftest"
+  ],
+  "limitations": [
+    "small in-cache synthetic probe only; no model weights and no inference throughput claim"
+  ],
+  "schema_version": 1,
+  "experiment_id": "2026-12-09-p1-mxfp4-kernel-selftest",
+  "commit": "75cb1034fed4a3c9af722558c77fb68d638b1f31",
+  "timestamp_utc": "2026-12-09T04:46:24Z"
+}

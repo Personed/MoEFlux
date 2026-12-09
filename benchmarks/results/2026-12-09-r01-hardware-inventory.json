@@ -1,0 +1,74 @@
+{
+  "hypothesis": "R01 inventory actual execution environment and target-hardware gaps",
+  "result_type": "hardware_inventory",
+  "raw_result": {
+    "schema_version": 1,
+    "result_type": "hardware_inventory",
+    "target_validation": false,
+    "os": {
+      "BUG_REPORT_URL": "https://bugs.launchpad.net/ubuntu/",
+      "HOME_URL": "https://www.ubuntu.com/",
+      "ID": "ubuntu",
+      "ID_LIKE": "debian",
+      "NAME": "Ubuntu",
+      "PRETTY_NAME": "Ubuntu 22.04.5 LTS",
+      "PRIVACY_POLICY_URL": "https://www.ubuntu.com/legal/terms-and-policies/privacy-policy",
+      "SUPPORT_URL": "https://help.ubuntu.com/",
+      "UBUNTU_CODENAME": "jammy",
+      "VERSION": "22.04.5 LTS (Jammy Jellyfish)",
+      "VERSION_CODENAME": "jammy",
+      "VERSION_ID": "22.04",
+      "kernel_release": "6.8.0-1060-aws"
+    },
+    "cpu": {
+      "model": "Intel(R) Xeon(R) Processor",
+      "logical_cpus": 8,
+      "relevant_flags": {
+        "avx2": true,
+        "bmi2": true,
+        "fma": true,
+        "prefetchw": false,
+        "sse4_2": true
+      }
+    },
+    "memory": {
+      "total_kib": 32866572,
+      "available_kib": 31194992,
+      "swap_total_kib": 0,
+      "swap_free_kib": 0
+    },
+    "gpu": {
+      "dev_dri_present": false,
+      "lspci_display_lines": [],
+      "vulkaninfo_available": false,
+      "rx580_present": false
+    },
+    "storage": {
+      "df_repo": "Filesystem     Type  Size  Used Avail Use% Mounted on\n/dev/root      ext4  124G   21G  104G  17% /",
+      "lsblk": "NAME    MODEL   SIZE TYPE TRAN MOUNTPOINTS\nloop0          28.4M loop      /snap/amazon-ssm-agent/13349\nloop1            74M loop      /snap/core22/2411\nloop2         115.1M loop      /snap/lxd/40115\nloop3          50.1M loop      /snap/snapd/27406\nloop4          32.5M loop      /snap/snapd/28332\nloop5            74M loop      /snap/core22/3177\nvda             128G disk      \n\u251c\u2500vda1        127.9G part      /\n\u251c\u2500vda14           4M part      \n\u2514\u2500vda15         106M part      /boot/efi\nvdb             339M disk      \nvdc              33M disk"
+    },
+    "target_compatibility": {
+      "is_ryzen_5_4600g": false,
+      "has_rx580_linux_radv": false,
+      "physical_memory_matches_16gib": false,
+      "qualifying_target_hardware": false,
+      "notes": [
+        "current CPU is not the Ryzen 5 4600G target",
+        "no RX 580/Polaris display device detected",
+        "visible system memory does not match the 16 GiB target constraint",
+        "this inventory is environment evidence only and not target hardware validation"
+      ]
+    }
+  },
+  "commands": [
+    "cargo run -q -p moeflux-cli -- doctor --json"
+  ],
+  "limitations": [
+    "Devin VM is not the Ryzen 5 4600G/RX 580 target and has no /dev/dri GPU",
+    "inventory is not target validation"
+  ],
+  "schema_version": 1,
+  "experiment_id": "2026-12-09-r01-hardware-inventory",
+  "commit": "75cb1034fed4a3c9af722558c77fb68d638b1f31",
+  "timestamp_utc": "2026-12-09T04:46:24Z"
+}
