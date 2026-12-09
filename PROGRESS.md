@@ -97,3 +97,8 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - Phase profiler in generate reports: MoE path is ~85% of decode wall time (compute ~60%, parallel prefetch wait ~40%); attention and output head minor on CPU. Blocking happens in the parallel prefetch phase, not expert access — validates the overlap design direction.
 - `moeflux serve`: minimal 127.0.0.1 HTTP JSON API (GET /health, POST /generate), one-at-a-time exact generation behind a mutex. Validated end-to-end: baseline tokens exact over HTTP.
 - P5.4 long-run: 256 genuine coherent tokens from full 120B (artifact `2026-12-09-p5-120b-longrun-256.json`).
+
+## 2026-12-09 (11) — P6.4 speculation negative result; RESEARCH.md updated with measured evidence
+
+- n-gram draft acceptance measured on 256 genuine greedy 120B tokens: 1.05-1.12 tokens/round — speculation unproductive without a cheap in-family draft (the 20B is useless as draft: same per-token weight traffic as the target). P6.4 closed with evidence per two-iteration rule (`benchmarks/results/2026-12-09-p6-ngram-speculation-negative.json`).
+- `docs/RESEARCH.md` updated with all measured findings per the living-spec contract, including the central bandwidth-physics result: exact-mode 40 tok/s appears physically unreachable on target hardware for diffuse routing; realistic exact-mode estimate 5-10 tok/s with perfect overlap; P7 approximate modes are the only identified path toward 40 and remain opt-in/separate.
