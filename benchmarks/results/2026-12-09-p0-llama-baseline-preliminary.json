@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p0-llama-cpp-baseline-120b-vm-preliminary",
+  "timestamp_utc": "2026-12-09T07:02:23Z",
+  "result_type": "baseline_comparison_preliminary",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "baseline": "llama.cpp d26407674 CPU-only build, --no-repack (required: default repack path tries to allocate 60.9GB CPU_REPACK buffer and aborts), 8 threads, mmap",
+  "measured": {
+    "prompt_tps": 2.0,
+    "generation_tps_partial": 0.5
+  },
+  "moeflux_same_vm": {
+    "decode_tps_uncontended": 1.87
+  },
+  "caveats": [
+    "llama.cpp run used interactive fallback mode and the generation rate display is a partial cumulative average, not a clean controlled measurement",
+    "VM storage/page-cache behavior differs from target SSD; llama.cpp mmap streaming relies entirely on kernel page cache with 31GiB RAM available, which does not represent the 16GiB target",
+    "--no-repack disables llama.cpp's optimized MXFP4 path, so this understates its best-case CPU throughput",
+    "controlled A/B with identical prompts, thread counts and memory caps remains pending; the meaningful comparison must happen on capped memory"
+  ],
+  "interpretation": "preliminary indication that MoEFlux streaming expert cache is competitive with or ahead of naive mmap streaming under memory pressure; do not cite as a benchmark result"
+}
