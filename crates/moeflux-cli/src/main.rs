@@ -93,10 +93,10 @@ enum Command {
         #[arg(long, default_value_t = 4096)]
         expert_cache_mib: usize,
         #[arg(long, default_value_t = 8)]
+        top_k: usize,
         /// EXPERIMENTAL approximate mode; output labeled non-exact.
         #[arg(long, default_value_t = 0)]
         experimental_topk: usize,
-        top_k: usize,
     },
     /// Hash model files with SHA-256 and optionally compare against reference/model-manifest.json.
     Verify {
