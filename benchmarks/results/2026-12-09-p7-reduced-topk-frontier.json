@@ -1,7 +1,7 @@
 {
   "experiment": "P7 experimental reduced-topk approximate modes: quality/speed frontier",
   "date": "2026-12-09",
-  "status": "validated full-model (speed), quality assessment in progress",
+  "status": "validated full-model",
   "label": "EXPERIMENTAL approximate \u2014 NOT qualifying evidence; exact-mode numbers unchanged",
   "model": "full verified 120B, MXFP4",
   "measured_24tok": {
@@ -44,5 +44,19 @@
     "speedup is sublinear in k reduction because dense tensors, attention, KV and compute are constant per token",
     "greedy divergence at token 1 does not imply worse quality \u2014 it is a different sample path; quality judged on content of longer generations",
     "pinning coverage of uses improves as k decreases because router frequency mass concentrates on fewer experts"
-  ]
+  ],
+  "logit_drift_heldout": {
+    "method": "first-token logits after exact prefill, 5 held-out prompts, top-10; compared with scripts/compare_quality_modes.py",
+    "exp_k2": {
+      "argmax_agreement": 0.6,
+      "mean_topk_set_overlap": 0.75,
+      "long_gen_48tok": "coherent fluent output, near-baseline quality by inspection"
+    },
+    "exp_k1": {
+      "argmax_agreement": 0.2,
+      "mean_topk_set_overlap": 0.525,
+      "long_gen_48tok": "degeneration observed: incoherent transition and repetition"
+    }
+  },
+  "conclusion": "top-2 is the viable approximate mode: 1.72x speedup with mild-moderate logit drift and coherent long generations; top-1 degrades quality materially (20% argmax agreement, visible degeneration). Even top-2 does not reach 40 tok/s on target hardware alone: exact-mode estimate 5-16 tok/s scales to roughly 9-27 tok/s. 40 tok/s remains unreachable without additional approximate techniques; all such modes stay opt-in and non-qualifying."
 }

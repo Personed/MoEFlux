@@ -123,3 +123,10 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - serve: POST /generate with `"stream":true` emits token-by-token SSE events; client disconnect cancels generation and frees the model lock. Validated end-to-end with exact baseline tokens.
 - `--experimental-topk N` approximate mode (clearly labeled non-exact in output): reduces active experts per token below native 4 — the cheapest traffic-reduction experiment since decode is bandwidth-bound. Quality/speed frontier measurement in progress on full 120B.
 - GitHub issues #1–#10 updated with evidence-linked status.
+
+## 2026-12-09 (16) — P7 frontier decided; P8.3 docs; Qwen adapter started
+
+- Reduced-topk quality/speed frontier measured on full 120B: top-2 = 1.72x speedup, argmax agreement 60%/overlap 75%, coherent 48-token generation — viable experimental mode. Top-1 = 2.16x but argmax agreement 20% with visible degeneration — not viable. Even top-2 cannot reach 40 tok/s on target (est. 9-27 tok/s); recorded honestly in RESEARCH/evidence.
+- `scripts/compare_quality_modes.py` + quality-check `--experimental-topk` instrumentation.
+- docs/INSTALL.md packaging/setup/target-validation instructions (P8.3).
+- Qwen3-30B-A3B GGUF downloaded (unsloth mirror; bartowski repos returned 401) for P8.5 adapter: 48 layers, embed 2048, 128 experts top-8, expert ffn 768, rope base 10M, no sinks, Q4_K/Q6_K expert quant — requires new kernels.
