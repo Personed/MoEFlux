@@ -245,7 +245,7 @@ fn memory_budget_report(
         "expert_cache_capacity_bytes": expert_cache_bytes,
         "gpu_head_weight_bytes_host_visible": gpu_head_bytes,
         "controlled_total_bytes": controlled_total,
-        "uncontrolled_note": "dense weight page cache, tokenizer tables and OS memory are outside this accounting; page-cache control (DirectIO/fadvise) is not yet implemented",
+        "uncontrolled_note": "dense weight page cache, tokenizer tables and OS memory are outside this accounting; page-cache control is best-effort posix_fadvise(DONTNEED); pages still referenced by the shard mmap may survive, so residual page-cache help cannot be fully excluded on this VM",
     })
 }
 
@@ -330,17 +330,16 @@ fn generate_smoke(
     let mut gpu_expert_vram_bytes = 0_u64;
     if gpu_experts > 0 {
         let slots = if let Some(freq_path) = &expert_frequency {
-            let raw: Vec<(usize, usize, u64)> = serde_json::from_slice(
-                &std::fs::read(freq_path).map_err(|error| {
+            let raw: Vec<(usize, usize, u64)> =
+                serde_json::from_slice(&std::fs::read(freq_path).map_err(|error| {
                     MoefluxError::InvalidInput(format!(
                         "expert frequency file {} unreadable: {error}",
                         freq_path.display()
                     ))
-                })?,
-            )
-            .map_err(|error| {
-                MoefluxError::InvalidInput(format!("expert frequency json invalid: {error}"))
-            })?;
+                })?)
+                .map_err(|error| {
+                    MoefluxError::InvalidInput(format!("expert frequency json invalid: {error}"))
+                })?;
             raw.iter().map(|&(l, e, _)| (l, e)).collect::<Vec<_>>()
         } else {
             let mut round_robin = Vec::new();

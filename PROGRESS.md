@@ -87,3 +87,7 @@ Next: quantify logit deltas against exact llama.cpp modes, implement batched pre
 - `GptOssModel::enable_gpu_experts(slots, budget)`: frequency-guided VRAM pinning with byte budget enforcement; uncached positional reads so pinned experts do not duplicate into the RAM cache. Placement changes residency only — identical original quantized weights execute.
 - `generate-smoke --gpu-experts N --expert-frequency <json>` + `scripts/expert_frequency.py` (trace → hot-first table). Correctness on lavapipe: tokens `[12263, 17045, 1402, 168394]` exactly match the CPU-only baseline with 6 experts pinned. Throughput on lavapipe meaningless (CPU-emulated Vulkan); target-GPU validation pending.
 - Eviction policy experiment recorded negative: plain LRU optimal for MoE temporal locality (LFU/admission variants strictly worse at every cache size). Residency size and overlap are the levers, not policy.
+
+## 2026-12-09 (9) — sustained 120B VM baseline + honest disk-traffic accounting
+
+- Artifact `benchmarks/results/2026-12-09-p6-120b-sustained-decode-vm.json`: 64-token sustained decode of full 120B at 1.87 tok/s on this VM (correctness-validated coherent generation, non-qualifying). Key finding: use-time hit ratio ~1.0 — router-prediction prefetch hides essentially all miss latency — but real disk traffic is ~0.8 GB/token even with 8 GiB cache. Decode here is storage-bandwidth-bound exactly as the feasibility analysis predicts. Cache metrics now separate use-time misses from total disk reads (`disk_read_bytes`).

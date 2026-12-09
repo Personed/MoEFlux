@@ -688,7 +688,13 @@ impl ExpertGpuTriple {
         embedding_len: usize,
     ) -> Result<Self> {
         Ok(Self {
-            gate: PersistentMatvec::upload(ctx, quant_gate_up, gate_weights, ffn_len, embedding_len)?,
+            gate: PersistentMatvec::upload(
+                ctx,
+                quant_gate_up,
+                gate_weights,
+                ffn_len,
+                embedding_len,
+            )?,
             up: PersistentMatvec::upload(ctx, quant_gate_up, up_weights, ffn_len, embedding_len)?,
             down: PersistentMatvec::upload(ctx, quant_down, down_weights, embedding_len, ffn_len)?,
         })

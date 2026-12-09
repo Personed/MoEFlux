@@ -8,7 +8,11 @@ pub struct CacheMetrics {
     pub hits: u64,
     pub misses: u64,
     pub hit_bytes: u64,
+    /// Bytes read from disk while serving use-time misses (subset of disk_read_bytes).
     pub miss_bytes: u64,
+    /// All bytes actually read from disk, including prefetch and uncached pinning reads.
+    /// This is the honest streaming-bandwidth number: prefetch hides latency, not traffic.
+    pub disk_read_bytes: u64,
     pub evictions: u64,
     pub evicted_bytes: u64,
     pub insertions: u64,
@@ -168,6 +172,14 @@ impl BoundedExpertCache {
             cache: self.inner.clone(),
             key: key.clone(),
         })
+    }
+
+    pub fn record_disk_read(&self, bytes: u64) {
+        self.inner
+            .lock()
+            .expect("cache mutex poisoned")
+            .metrics
+            .disk_read_bytes += bytes;
     }
 
     pub fn record_miss_bytes(&self, bytes: u64) {

@@ -149,7 +149,7 @@ impl StreamingExpertStore {
                             let mut bytes = vec![0_u8; spec.byte_len];
                             if read_exact_at(file, &mut bytes, spec.data_offset).is_ok() {
                                 fadvise_dontneed(file, spec.data_offset, spec.byte_len);
-                                cache.record_miss_bytes(spec.byte_len as u64);
+                                cache.record_disk_read(spec.byte_len as u64);
                                 let _ = cache.insert(spec.key.clone(), bytes.into());
                             }
                         }
@@ -278,6 +278,7 @@ impl StreamingExpertStore {
             read_exact_at(file, &mut bytes, offset)?;
             fadvise_dontneed(file, offset, expert_len);
             self.cache.record_miss_bytes(expert_len as u64);
+            self.cache.record_disk_read(expert_len as u64);
             let arc: std::sync::Arc<[u8]> = bytes.into();
             if self.cache.insert(key.clone(), arc).is_ok() {
                 if let Ok(lease) = self.cache.pin(&key) {
@@ -329,6 +330,7 @@ impl StreamingExpertStore {
         let mut bytes = vec![0_u8; expert_len];
         read_exact_at(file, &mut bytes, offset)?;
         fadvise_dontneed(file, offset, expert_len);
+        self.cache.record_disk_read(expert_len as u64);
         Ok(bytes)
     }
 
@@ -370,7 +372,7 @@ impl StreamingExpertStore {
         })?;
         read_exact_at(file, &mut bytes, offset)?;
         fadvise_dontneed(file, offset, expert_len);
-        self.cache.record_miss_bytes(expert_len as u64);
+        self.cache.record_disk_read(expert_len as u64);
         self.cache.insert(key, bytes.into())
     }
 }
@@ -1362,9 +1364,7 @@ fn moe(model: &GptOssModel, layer: usize, input: &[f32]) -> Result<(Vec<f32>, Ve
         let gate_bias = model.vector_row(&format!("{prefix}.ffn_gate_exps.bias"), expert)?;
         let up_bias = model.vector_row(&format!("{prefix}.ffn_up_exps.bias"), expert)?;
         let down_bias = model.vector_row(&format!("{prefix}.ffn_down_exps.bias"), expert)?;
-        if let Some(down) =
-            model.gpu_expert_forward(layer, expert, input, &gate_bias, &up_bias)?
-        {
+        if let Some(down) = model.gpu_expert_forward(layer, expert, input, &gate_bias, &up_bias)? {
             validate_width(&down, cfg.embedding_length, "expert down gpu")?;
             for (dst, value) in output.iter_mut().zip(down.iter().zip(down_bias.iter())) {
                 *dst += routing_weight * (value.0 + value.1);

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p6-120b-sustained-decode-vm-baseline",
+  "timestamp_utc": "2026-12-09T06:43:03Z",
+  "result_type": "real_inference_non_qualifying_vm_baseline",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "model": "full 120B two-shard MXFP4, sha256-verified",
+  "prompt_tokens": 18,
+  "generated_tokens": 64,
+  "decode_tokens_per_second": 1.8646541014502875,
+  "prefill_tokens_per_second": 1.3662724399280908,
+  "expert_cache_mib": 8192,
+  "use_time_hit_ratio": 0.9996447716850739,
+  "disk_read_gb_total": 64.99,
+  "disk_read_gb_per_token": 0.793,
+  "peak_rss_gb": 11.84,
+  "vm": "Xeon VM, 31GiB RAM, no GPU, network-backed storage; kernel page cache cannot be fully excluded despite fadvise because shard files remain mmapd",
+  "interpretation": "use-time hit ratio ~1.0 confirms router-prediction prefetch hides nearly all miss latency; the cost is bandwidth: ~0.8GB/token of real disk traffic even with 8GiB cache. Decode rate on this VM is bounded by storage bandwidth, consistent with the feasibility analysis. Sustained coherent generation past the sliding-window boundary.",
+  "generated_text_sample": " \nAnswer: \nfn parse_u32_le(input: &[u8]) -> Result<u32, Error> {\n    if input.len() < 4 {\n        return Err(Error::UnexpectedEof);\n    }\n    let value = u32::from_le_bytes([input[0], input[1], input["
+}
