@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p5-120b-first-real-inference-smoke",
+  "timestamp_utc": "2026-12-09T05:35:09Z",
+  "commit": "uncommitted-streaming-cache-validation",
+  "hypothesis": "The full two-shard 120B GPT-OSS MXFP4 checkpoint can execute end-to-end in the Rust runtime with bounded expert streaming, without loading the whole model into RAM.",
+  "result_type": "real_inference_cpu_vm",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "model": "kldzj_gpt-oss-120b-heretic-v2 (2 shards, 63.4GB total, sha256 verified)",
+  "method": "generate-smoke, raw prompt \"Hello, world!\" no BOS, 2 greedy tokens, streaming experts, 3072 MiB cache",
+  "report": {
+    "schema_version": 1,
+    "result_type": "greedy_generate_smoke",
+    "inference_claim": "real local checkpoint prompt evaluation and token generation",
+    "model_files": [
+      "benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00001-of-00002.gguf",
+      "benchmarks/raw/models/kldzj_gpt-oss-120b-heretic-v2-MXFP4_MOE-00002-of-00002.gguf"
+    ],
+    "prompt": "Hello, world!",
+    "prompt_token_count": 4,
+    "generated_token_count": 2,
+    "prompt_tokens": [
+      13225,
+      11,
+      2375,
+      0
+    ],
+    "generated_tokens": [
+      12263,
+      17045
+    ],
+    "generated_text": "\".\n\nAnswer",
+    "prefill_seconds": 12.016597702,
+    "decode_seconds": 1.597072747,
+    "prefill_tokens_per_second": 0.24965469215139743,
+    "decode_tokens_per_second": 1.2522911080643468,
+    "stopped_at_eos": false,
+    "final_prompt_logits_fnv1a64": "c873d7270c0d399f",
+    "final_prompt_top_logits": [
+      {
+        "token": 12263,
+        "logit": 13.742033
+      },
+      {
+        "token": 1328,
+        "logit": 13.523297
+      },
+      {
+        "token": 7497,
+        "logit": 12.833691
+      },
+      {
+        "token": 63,
+        "logit": 11.851433
+      },
+      {
+        "token": 220,
+        "logit": 11.697205
+      },
+      {
+        "token": 5738,
+        "logit": 11.621779
+      },
+      {
+        "token": 1542,
+        "logit": 11.606783
+      },
+      {
+        "token": 4017,
+        "logit": 11.432934
+      },
+      {
+        "token": 5994,
+        "logit": 11.405708
+      },
+      {
+        "token": 6638,
+        "logit": 11.334504
+      },
+      {
+        "token": 4050,
+        "logit": 11.23595
+      },
+      {
+        "token": 10924,
+        "logit": 11.188998
+      },
+      {
+        "token": 52121,
+        "logit": 11.133659
+      },
+      {
+        "token": 279,
+        "logit": 11.090174
+      },
+      {
+        "token": 8132,
+        "logit": 11.011616
+      },
+      {
+        "token": 3253,
+        "logit": 10.96067
+      },
+      {
+        "token": 10990,
+        "logit": 10.958587
+      },
+      {
+        "token": 9835,
+        "logit": 10.93905
+      },
+      {
+        "token": 10477,
+        "logit": 10.912119
+      },
+      {
+        "token": 6120,
+        "logit": 10.901673
+      }
+    ],
+    "expert_backend": "streaming_bounded_cache",
+    "expert_cache_capacity_bytes": 3221225472,
+    "expert_cache_resident_bytes": 3221078400,
+    "expert_cache_metrics": {
+      "hits": 609,
+      "misses": 1551,
+      "hit_bytes": 2683497600,
+      "miss_bytes": 6834326400,
+      "evictions": 820,
+      "evicted_bytes": 3613248000,
+      "insertions": 1551
+    },
+    "caveat": "short greedy smoke path on non-target hardware; token-by-token prefill is correctness-oriented and not a qualifying throughput benchmark"
+  },
+  "findings": [
+    "Full 120B forward+decode executed successfully in Rust on VM CPU.",
+    "First generated token 12263 matches the 20B probe and llama.cpp greedy top token for the same raw prompt shape."
+  ],
+  "limitations": [
+    "Not memory-capped; VM hardware; only 2 tokens; llama.cpp 120B parity pending; not throughput evidence."
+  ]
+}

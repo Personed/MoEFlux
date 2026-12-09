@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p6-120b-routing-locality-natural-text",
+  "timestamp_utc": "2026-12-09T05:57:36Z",
+  "commit": "336e889-plus-vulkan",
+  "hypothesis": "GPT-OSS 120B expert routing exhibits temporal locality during natural generation, making byte-bounded caching viable as the core streaming mechanism.",
+  "result_type": "real_inference_cpu_vm_measurement",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "method": "generate-smoke on full 120B, natural prompt (Rust coding question), 32 greedy decode tokens, 49 total forwards, streaming cache 4096 MiB",
+  "routing_stats": {
+    "forwards": 49,
+    "layers": 36,
+    "experts_per_layer": 4,
+    "mean_adjacent_token_shared_experts": 1.2123842592592593,
+    "max_adjacent_token_shared_experts": 4,
+    "unique_expert_fraction": 0.4561631944444444
+  },
+  "cache_metrics": {
+    "hits": 21164,
+    "misses": 4,
+    "hit_bytes": 93257049600,
+    "miss_bytes": 56049408000,
+    "evictions": 11746,
+    "evicted_bytes": 51757574400,
+    "insertions": 12720
+  },
+  "generated_text_preview": " \nAnswer: \nfn parse_u32_le(input: &[u8]) -> Result<u32, Error> {\n    if input.len() < 4 {\n",
+  "decode_tokens_per_second_vm": 1.8838290095237689,
+  "findings": [
+    "Mean 1.21 of 4 selected experts shared between adjacent tokens per layer (max 4): immediate reuse floor ~30%, higher over longer windows.",
+    "Only 45.6% of the 4608 (layer, expert) slots were touched across 49 forwards, i.e. average reuse ~3.4x per touched slot.",
+    "Touched-slot footprint for this window ~9.2GB of quantized expert bytes; locality is strong but total footprint grows with sequence length, so cache policy and residency placement remain the central design problem.",
+    "Generation on the natural prompt is coherent Rust code, additional quality evidence for exactness."
+  ],
+  "limitations": [
+    "49 forwards only; single prompt; distribution varies with text; VM not target."
+  ]
+}

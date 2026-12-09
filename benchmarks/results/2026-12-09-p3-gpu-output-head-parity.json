@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p3-gpu-output-head-integration-parity",
+  "timestamp_utc": "2026-12-09T06:11:32Z",
+  "commit": "uncommitted-gpu-head",
+  "hypothesis": "The dense output head can execute on a persistent GPU-resident quantized buffer without changing greedy tokens, removing 615MB/token of weight streaming on target hardware.",
+  "result_type": "validated_cpu_software_vulkan",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "method": "20B generate-smoke --gpu-head on lavapipe; output.weight uploaded once to persistent buffer, per-token input upload + logit readback",
+  "result": {
+    "generated_tokens": [
+      12263,
+      17045
+    ],
+    "gpu_output_head": true,
+    "greedy_tokens_match_cpu_baseline": true,
+    "top5": [
+      [
+        12263,
+        12.623
+      ],
+      [
+        1328,
+        12.539
+      ],
+      [
+        5738,
+        12.139
+      ],
+      [
+        7497,
+        11.956
+      ],
+      [
+        6120,
+        11.671
+      ]
+    ]
+  },
+  "findings": [
+    "Greedy tokens and top-logit values match the CPU path under software Vulkan; the persistent-residency GPU path is correctness-validated.",
+    "lavapipe decode is slower than CPU AVX2 (expected: CPU-emulated Vulkan); performance transfer to RADV/Polaris pending target hardware."
+  ],
+  "limitations": [
+    "Host-visible memory only so far; device-local + staging path not yet implemented; no RADV measurement."
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "experiment": "P5 sustained long-horizon generation robustness, full 120B",
+  "date": "2026-12-09",
+  "status": "validated full-model",
+  "tokens_generated": 384,
+  "decode_tps": 1.7260662381023724,
+  "expert_cache_mib": 8192,
+  "hardware": "dev VM (non-target)",
+  "qualifying": false,
+  "result": "coherent technical Rust LRU implementation sustained across 384 tokens with no degeneration or repetition collapse; KV ring and cache stable over long horizon",
+  "raw": "benchmarks/raw/moeflux-120b-longrun384.json"
+}

@@ -1,0 +1,18 @@
+{
+  "experiment": "P6 decode compute ceiling: MXFP4 kernel throughput vs roofline",
+  "date": "2026-12-09",
+  "status": "validated full-model analysis",
+  "measurements": {
+    "single_core_mxfp4_matvec_gbs": 5.23,
+    "method": "production-granularity whole-row dot_mxfp4_f32 (AVX2+FMA dispatched), 2880x2880 expert matrix, single-threaded, weight bytes stream from RAM",
+    "note": "first benchmark iteration measured per-block call granularity (1.04 GB/s) \u2014 artifact of harness, not production path; production calls whole-row"
+  },
+  "analysis": {
+    "executed_weight_bytes_per_token_exact": 1900000000.0,
+    "ryzen4600g_6core_aggregate_gbs_estimate": "20-31 (parallel efficiency + shared memory bus; kernel measurement already includes RAM streaming)",
+    "compute_ceiling_exact_tps": "10-13 tok/s ideal, co-limited by RAM bandwidth at the same point",
+    "revised_exact_mode_target_estimate": "5-10 tok/s realistic, ~12 best case with GPU expert execution offload \u2014 supersedes earlier 5-16",
+    "kernel_verdict": "MXFP4 AVX2 kernel is near roofline (5.23 GB/s/core ~= 17 bytes/block / ~20 cycles at 3.x GHz); further CPU kernel optimization has <2x headroom even in theory and does not change the conclusion",
+    "conclusion": "exact-mode 40 tok/s is impossible on target for BOTH bandwidth (74 GB/s RAM needed) and compute (kernel roofline) reasons independently; each alone caps well below 40"
+  }
+}

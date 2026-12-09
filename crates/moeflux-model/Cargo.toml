@@ -1,0 +1,21 @@
+[package]
+name = "moeflux-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+moeflux-cache = { path = "../moeflux-cache" }
+moeflux-core = { path = "../moeflux-core" }
+moeflux-format = { path = "../moeflux-format" }
+moeflux-kernels = { path = "../moeflux-kernels" }
+moeflux-vulkan = { path = "../moeflux-vulkan", optional = true }
+serde.workspace = true
+rayon.workspace = true
+libc = "0.2"
+
+[features]
+default = []
+gpu = ["dep:moeflux-vulkan"]

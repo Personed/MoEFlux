@@ -1,0 +1,69 @@
+{
+  "experiment": "P7 experimental reduced-topk approximate modes: quality/speed frontier",
+  "date": "2026-12-09",
+  "status": "validated full-model",
+  "label": "EXPERIMENTAL approximate \u2014 NOT qualifying evidence; exact-mode numbers unchanged",
+  "model": "full verified 120B, MXFP4",
+  "measured_24tok": {
+    "exact_k4": {
+      "decode_tps": 1.67,
+      "tokens_match_reference": true
+    },
+    "exp_k2": {
+      "decode_tps": 2.87,
+      "speedup": 1.72,
+      "divergence_at_token": 1
+    },
+    "exp_k1": {
+      "decode_tps": 3.61,
+      "speedup": 2.16,
+      "divergence_at_token": 1
+    }
+  },
+  "bandwidth_rederivation_at_40toks": {
+    "assumptions": "slot 13.2MB, 36 layers, oracle pinning residual 27% of traffic, VRAM execution covers 51.5% of uses",
+    "exact_k4": {
+      "ram_gbs": 74,
+      "ssd_gbs": 20.0,
+      "verdict": "impossible: RAM alone exceeds 51 GB/s DDR4 theoretical"
+    },
+    "exp_k2": {
+      "ram_gbs": 37,
+      "ram_with_vram_gbs": 18,
+      "ssd_gbs": 10.0,
+      "verdict": "borderline-plausible with VRAM execution; SSD still 2-7x over typical NVMe"
+    },
+    "exp_k1": {
+      "ram_gbs": 19,
+      "ram_with_vram_gbs": 9,
+      "ssd_gbs": 5.0,
+      "verdict": "40 tok/s theoretically accessible bandwidth-wise IF output quality holds \u2014 decisive open question is quality, not bandwidth"
+    }
+  },
+  "notes": [
+    "speedup is sublinear in k reduction because dense tensors, attention, KV and compute are constant per token",
+    "greedy divergence at token 1 does not imply worse quality \u2014 it is a different sample path; quality judged on content of longer generations",
+    "pinning coverage of uses improves as k decreases because router frequency mass concentrates on fewer experts"
+  ],
+  "logit_drift_heldout": {
+    "method": "first-token logits after exact prefill, 5 held-out prompts, top-10; compared with scripts/compare_quality_modes.py",
+    "exp_k2": {
+      "argmax_agreement": 0.6,
+      "mean_topk_set_overlap": 0.75,
+      "long_gen_48tok": "coherent fluent output, near-baseline quality by inspection"
+    },
+    "exp_k1": {
+      "argmax_agreement": 0.2,
+      "mean_topk_set_overlap": 0.525,
+      "long_gen_48tok": "degeneration observed: incoherent transition and repetition"
+    }
+  },
+  "conclusion": "top-2 is the viable approximate mode: 1.72x speedup with mild-moderate logit drift and coherent long generations; top-1 degrades quality materially (20% argmax agreement, visible degeneration). Even top-2 does not reach 40 tok/s on target hardware alone: exact-mode estimate 5-16 tok/s scales to roughly 9-27 tok/s. 40 tok/s remains unreachable without additional approximate techniques; all such modes stay opt-in and non-qualifying.",
+  "pinning_coverage_by_mode": {
+    "method": "465 hottest slots (the VRAM-pinnable count at 6GiB) over use-count distributions per mode, measured on the 117-token exact-routing trace; routing distribution itself is unchanged by truncation",
+    "exact_top4": 0.515,
+    "exp_top2": 0.608,
+    "exp_top1": 0.708,
+    "implication": "reduced-topk modes concentrate uses on hotter experts, so VRAM pinning covers more of the remaining traffic \u2014 compounds the bandwidth reduction"
+  }
+}

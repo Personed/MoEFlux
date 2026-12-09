@@ -1,0 +1,222 @@
+{
+  "hypothesis": "P1 validates GGUF metadata parsing and GPT-OSS expert indexing against real published checkpoint header bytes",
+  "result_type": "synthetic",
+  "raw_result": {
+    "expert_index": {
+      "span_count": 72,
+      "spans_preview": [
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Gate",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 0,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.0.ffn_gate_exps.weight",
+          "tensor_offset": 1413665504
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Up",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 0,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.0.ffn_up_exps.weight",
+          "tensor_offset": 1555407712
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Down",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 0,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.0.ffn_down_exps.weight",
+          "tensor_offset": 1272292064
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Gate",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 1,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.1.ffn_gate_exps.weight",
+          "tensor_offset": 1866410848
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Up",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 1,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.1.ffn_up_exps.weight",
+          "tensor_offset": 2008153056
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Down",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 1,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.1.ffn_down_exps.weight",
+          "tensor_offset": 1725037408
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Gate",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 2,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.2.ffn_gate_exps.weight",
+          "tensor_offset": 2319156192
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Up",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 2,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.2.ffn_up_exps.weight",
+          "tensor_offset": 2460898400
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Down",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 2,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.2.ffn_down_exps.weight",
+          "tensor_offset": 2177782752
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Gate",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 3,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.3.ffn_gate_exps.weight",
+          "tensor_offset": 2771901536
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Up",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 3,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.3.ffn_up_exps.weight",
+          "tensor_offset": 2913643744
+        },
+        {
+          "bytes_per_expert": 4406400,
+          "component": "Down",
+          "elements_per_expert": 8294400,
+          "expert_count": 32,
+          "file_index": 0,
+          "layer": 3,
+          "quant_type": "Mxfp4",
+          "tensor_name": "blk.3.ffn_down_exps.weight",
+          "tensor_offset": 2630528096
+        }
+      ],
+      "total_indexed_bytes": 10152345600
+    },
+    "files": [
+      {
+        "alignment": 32,
+        "architecture": "gpt-oss",
+        "data_start": 13008608,
+        "metadata_count": 40,
+        "path": "/tmp/moeflux-20b-head-sparse.gguf",
+        "selected_metadata": {
+          "general.architecture": {
+            "type": "String",
+            "value": "gpt-oss"
+          },
+          "general.file_type": {
+            "type": "U32",
+            "value": 38
+          },
+          "general.name": {
+            "type": "String",
+            "value": "Gpt Oss 20b Heretic"
+          },
+          "gpt-oss.attention.head_count": {
+            "type": "U32",
+            "value": 64
+          },
+          "gpt-oss.attention.head_count_kv": {
+            "type": "U32",
+            "value": 8
+          },
+          "gpt-oss.attention.sliding_window": {
+            "type": "U32",
+            "value": 128
+          },
+          "gpt-oss.block_count": {
+            "type": "U32",
+            "value": 24
+          },
+          "gpt-oss.embedding_length": {
+            "type": "U32",
+            "value": 2880
+          },
+          "gpt-oss.expert_count": {
+            "type": "U32",
+            "value": 32
+          },
+          "gpt-oss.expert_used_count": {
+            "type": "U32",
+            "value": 4
+          }
+        },
+        "tensor_count": 459,
+        "tensors": null,
+        "version": 3
+      }
+    ],
+    "result_type": "gguf_inspection",
+    "schema_version": 1,
+    "validation_notes": [
+      "parser validates metadata, shapes, quant block boundaries, offsets and file bounds",
+      "expert indexing assumes GPT-OSS gate/up/down tensors store the expert axis as the outer GGUF dimension"
+    ]
+  },
+  "commands": [
+    "downloaded HTTP range bytes=0-67108863 from pinned 20B MXFP4 shard",
+    "created sparse file of exact shard length for parser bounds validation",
+    "cargo run -q -p moeflux-cli -- inspect --model /tmp/moeflux-20b-head-sparse.gguf"
+  ],
+  "model": {
+    "repository": "bartowski/p-e-w_gpt-oss-20b-heretic-GGUF",
+    "revision": "7d1cdd0b512682dae86ea5e6064dad760ca76815",
+    "file": "p-e-w_gpt-oss-20b-heretic-MXFP4_MOE.gguf"
+  },
+  "limitations": [
+    "only the first 64 MiB are real remote bytes; sparse tail is zeros and no weight bytes or hashes were validated",
+    "metadata/tensor index inspection only, not inference"
+  ],
+  "schema_version": 1,
+  "experiment_id": "2026-12-09-p1-gguf-head-inspection",
+  "commit": "75cb1034fed4a3c9af722558c77fb68d638b1f31",
+  "timestamp_utc": "2026-12-09T04:46:24Z"
+}

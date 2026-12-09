@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p6-feasibility-analysis-cache-and-bandwidth-bounds",
+  "timestamp_utc": "2026-12-09T06:31:39Z",
+  "commit": "fdd4008-plus",
+  "hypothesis": "Cache hit ratio determines whether 40 tok/s is physically reachable on the target hardware; trace-driven simulation on real 120B routing bounds what any eviction policy can achieve.",
+  "result_type": "trace_simulation_analysis",
+  "simulation_not_inference": true,
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "trace": "117 forwards (18 prefill + 99 decode) of real 120B natural Rust-code generation, greedy",
+  "lru_simulation": [
+    {
+      "cache_mib": 512,
+      "hit_ratio": 0.0,
+      "miss_gb_per_token": 1.904,
+      "gb_per_second_at_40tps": 76.1
+    },
+    {
+      "cache_mib": 1024,
+      "hit_ratio": 0.0,
+      "miss_gb_per_token": 1.904,
+      "gb_per_second_at_40tps": 76.1
+    },
+    {
+      "cache_mib": 2048,
+      "hit_ratio": 0.28288224121557454,
+      "miss_gb_per_token": 1.365,
+      "gb_per_second_at_40tps": 54.6
+    },
+    {
+      "cache_mib": 3072,
+      "hit_ratio": 0.3173670465337132,
+      "miss_gb_per_token": 1.299,
+      "gb_per_second_at_40tps": 52.0
+    },
+    {
+      "cache_mib": 4096,
+      "hit_ratio": 0.38283475783475784,
+      "miss_gb_per_token": 1.175,
+      "gb_per_second_at_40tps": 47.0
+    },
+    {
+      "cache_mib": 6144,
+      "hit_ratio": 0.5013651471984806,
+      "miss_gb_per_token": 0.949,
+      "gb_per_second_at_40tps": 38.0
+    },
+    {
+      "cache_mib": 8192,
+      "hit_ratio": 0.563034188034188,
+      "miss_gb_per_token": 0.832,
+      "gb_per_second_at_40tps": 33.3
+    },
+    {
+      "cache_mib": 12288,
+      "hit_ratio": 0.652124881291548,
+      "miss_gb_per_token": 0.662,
+      "gb_per_second_at_40tps": 26.5
+    }
+  ],
+  "oracle_frequency_pinning": {
+    "note": "upper bound: hottest slots pinned, best any static policy can do on this trace",
+    "slots_touched": 2820,
+    "total_slots": 4608,
+    "median_slot_uses": 4,
+    "max_slot_uses": 113,
+    "per_layer_top8_of_128_mean_coverage": 0.394,
+    "by_cache_size": [
+      {
+        "mib": 2048,
+        "hit_ratio": 0.285,
+        "need_gb_s_at_40tps": 54.5
+      },
+      {
+        "mib": 4096,
+        "hit_ratio": 0.425,
+        "need_gb_s_at_40tps": 43.8
+      },
+      {
+        "mib": 6144,
+        "hit_ratio": 0.528,
+        "need_gb_s_at_40tps": 36.0
+      },
+      {
+        "mib": 8192,
+        "hit_ratio": 0.608,
+        "need_gb_s_at_40tps": 29.8
+      },
+      {
+        "mib": 12288,
+        "hit_ratio": 0.733,
+        "need_gb_s_at_40tps": 20.4
+      }
+    ]
+  },
+  "bandwidth_ceiling_analysis": {
+    "cpu_ram_path": "even with infinite cache, executing 1.9GB of active expert bytes per token on CPU needs 76GB/s at 40 tok/s; dual-channel DDR4-3200 peaks ~51GB/s theoretical \u2014 CPU-only execution cannot reach 40 tok/s regardless of caching",
+    "gpu_vram_path": "RX 580 has 8GB VRAM (~600 of 4608 expert slots after dense residency) and 256GB/s internal bandwidth, but streaming non-resident experts over PCIe gen3 x16 (~13-16GB/s real) caps streamed-expert throughput far below target",
+    "conclusion": "exact-mode 40 tok/s requires hit ratios on RAM+VRAM residency that this trace does not exhibit even under oracle pinning; diffuse routing (top-8 coverage 39%) is the fundamental blocker. Best-effort exact numbers will be measured and reported honestly; the gap to 40 tok/s is a bandwidth physics problem, not a kernel optimization problem."
+  },
+  "implications_for_architecture": [
+    "two-tier residency (VRAM hot + RAM warm + SSD cold) with frequency-aware placement is the only viable design",
+    "prefetch overlap must hide whatever disk latency remains; bandwidth then caps sustained rate",
+    "per-layer routing concentration varies \u2014 measurement of layer-specific concentration guides per-layer placement",
+    "approximate/experimental modes (P7) are the only path that could reach 40 tok/s if exact-mode bandwidth bounds hold, and must be reported separately per rules"
+  ],
+  "limitations": [
+    "117-token single-prompt trace; routing distribution is text-dependent; steady-state effects of longer sessions unmeasured; simulation assumes instant policy adaptation."
+  ],
+  "eviction_policy_experiment": {
+    "hypothesis": "frequency-aware eviction or admission filtering could approach the oracle pinning bound",
+    "result": "negative \u2014 plain LRU best; LFU-with-decay and frequency-admission LRU both worse at every size",
+    "hit_ratios_by_mib": {
+      "2048": {
+        "lru": 0.283,
+        "lfu_decay": 0.057,
+        "admission_lru": 0.265
+      },
+      "4096": {
+        "lru": 0.383,
+        "lfu_decay": 0.251,
+        "admission_lru": 0.371
+      },
+      "8192": {
+        "lru": 0.563,
+        "lfu_decay": 0.463,
+        "admission_lru": 0.54
+      },
+      "12288": {
+        "lru": 0.652,
+        "lfu_decay": 0.609,
+        "admission_lru": 0.611
+      }
+    },
+    "explanation": "reuse is dominated by short cross-token temporal distance, which LRU already captures; frequency policies crowd out experts needed for the next token. Eviction policy is not the lever \u2014 residency size and prefetch overlap are."
+  },
+  "vram_pinning_plan_target": {
+    "method": "frequency-ranked global expert slots from real 120B routing trace; slot = full expert MLP (gate+up+down, 13.2MB)",
+    "finding": "465 hottest slots (6 GiB VRAM budget) cover 51.5% of expert uses on the trace; distribution 7-18 slots per layer",
+    "implication": "on target hardware, VRAM pinning could serve ~half of expert uses at zero RAM/disk cost per token; residual streaming traffic after RAM cache composition is the remaining bound \u2014 rough best-case exact-mode estimate rises to ~12-16 tok/s with perfect overlap, still far below 40",
+    "caveat": "single-prompt trace; frequency distribution is workload-dependent; pinning must adapt or be workload-specific"
+  }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "moeflux-kernels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+moeflux-core = { path = "../moeflux-core" }
+rayon = "1"

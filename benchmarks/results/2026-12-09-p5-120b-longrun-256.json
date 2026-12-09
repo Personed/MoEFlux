@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p5-4-120b-longrun-256-tokens",
+  "timestamp_utc": "2026-12-09T06:56:56Z",
+  "result_type": "real_inference_non_qualifying_vm_longrun",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "model": "full 120B two-shard MXFP4, sha256-verified",
+  "generated_tokens": 256,
+  "decode_tokens_per_second": 1.5839125556615201,
+  "disk_read_gb_total": 213.04,
+  "peak_rss_gb": 12.11,
+  "coherence": "256 tokens of correct, coherent generic LRU-cache implementation in Rust with explanation; no degeneration, repetition collapse or routing artifacts across 36 layers x 274 forwards including positions beyond the sliding-window boundary",
+  "contention_note": "run shared the VM with the llama.cpp baseline measurement; absolute throughput depressed vs the uncontended 1.87 tok/s 64-token run; use for correctness/long-run evidence, not throughput",
+  "generated_text_tail": "= key);\n            self.order.push_front(key.clone());\n            Some(value)\n        } else {\n            None\n        }\n    }\n\n    fn put(&mut self, key: K, value: V) {\n        // If the key already exists, update its value and move it to the front of the order deque\n        if self.map.contains"
+}

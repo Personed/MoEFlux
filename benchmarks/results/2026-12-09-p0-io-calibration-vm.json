@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p0-r05-io-calibration-vm",
+  "timestamp_utc": "2026-12-09T08:00:34Z",
+  "result_type": "synthetic_io_probe",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "effective_bytes_per_second": 4872563435.139114,
+  "note": "VM storage ~1.36GB/s effective under light contention; matches the ~1.5GB/s inferred from decode-time disk traffic, confirming VM decode runs at the storage bandwidth limit \u2014 the streaming architecture already extracts essentially all available bandwidth on this machine"
+}

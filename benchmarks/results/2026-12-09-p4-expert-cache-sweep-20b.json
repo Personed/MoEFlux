@@ -1,0 +1,148 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p4-expert-cache-capacity-sweep-20b",
+  "timestamp_utc": "2026-12-09T05:35:09Z",
+  "commit": "uncommitted-streaming-cache-validation",
+  "hypothesis": "Expert activations exhibit temporal locality across adjacent decode tokens; a byte-bounded cache larger than one token working set (~1.27GB for 20B) should capture hits and reduce expert read traffic.",
+  "result_type": "real_inference_cpu_vm",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "model": "p-e-w_gpt-oss-20b-heretic-MXFP4_MOE.gguf (sha256 33ebc3cd...84f89)",
+  "method": "generate-smoke, raw prompt \"Hello, world!\" no BOS, 12 greedy tokens, streaming expert backend, cache sizes 512-4096 MiB",
+  "sweep": [
+    {
+      "cache_mib": 512,
+      "hits": 0,
+      "misses": 4320,
+      "hit_ratio": 0.0,
+      "hit_bytes": 0,
+      "miss_bytes": 19035648000,
+      "decode_tps": 1.928664631393062,
+      "prefill_tps": 1.1672837111238117,
+      "evictions": 4199,
+      "tokens": [
+        12263,
+        17045,
+        1402,
+        168394,
+        12996,
+        198,
+        561,
+        1333,
+        5040,
+        8646,
+        9729,
+        6631
+      ]
+    },
+    {
+      "cache_mib": 1024,
+      "hits": 0,
+      "misses": 4320,
+      "hit_ratio": 0.0,
+      "hit_bytes": 0,
+      "miss_bytes": 19035648000,
+      "decode_tps": 1.999534840211982,
+      "prefill_tps": 0.9596608945333992,
+      "evictions": 4077,
+      "tokens": [
+        12263,
+        17045,
+        1402,
+        168394,
+        12996,
+        198,
+        561,
+        1333,
+        5040,
+        8646,
+        9729,
+        6631
+      ]
+    },
+    {
+      "cache_mib": 2048,
+      "hits": 2574,
+      "misses": 1746,
+      "hit_ratio": 0.5958333333333333,
+      "hit_bytes": 11342073600,
+      "miss_bytes": 7693574400,
+      "decode_tps": 3.5905949385237097,
+      "prefill_tps": 1.0262313247753343,
+      "evictions": 1259,
+      "tokens": [
+        12263,
+        17045,
+        1402,
+        168394,
+        12996,
+        198,
+        561,
+        1333,
+        5040,
+        8646,
+        9729,
+        6631
+      ]
+    },
+    {
+      "cache_mib": 3072,
+      "hits": 2916,
+      "misses": 1404,
+      "hit_ratio": 0.675,
+      "hit_bytes": 12849062400,
+      "miss_bytes": 6186585600,
+      "decode_tps": 3.627720705012802,
+      "prefill_tps": 0.9255300647196334,
+      "evictions": 673,
+      "tokens": [
+        12263,
+        17045,
+        1402,
+        168394,
+        12996,
+        198,
+        561,
+        1333,
+        5040,
+        8646,
+        9729,
+        6631
+      ]
+    },
+    {
+      "cache_mib": 4096,
+      "hits": 3063,
+      "misses": 1257,
+      "hit_ratio": 0.7090277777777778,
+      "hit_bytes": 13496803200,
+      "miss_bytes": 5538844800,
+      "decode_tps": 3.5323446028995527,
+      "prefill_tps": 0.8590846483826713,
+      "evictions": 283,
+      "tokens": [
+        12263,
+        17045,
+        1402,
+        168394,
+        12996,
+        198,
+        561,
+        1333,
+        5040,
+        8646,
+        9729,
+        6631
+      ]
+    }
+  ],
+  "findings": [
+    "Generated token sequences identical at every cache size: streaming cache preserves exact model semantics.",
+    "Caches smaller than one token working set yield zero hits because entries are evicted before the same layer is revisited.",
+    "At 2048 MiB hit ratio is ~0.60, at 4096 MiB ~0.71, confirming strong cross-token expert reuse for this prompt.",
+    "Decode throughput rises from ~1.93 tok/s (512 MiB) to ~3.59 tok/s (2048 MiB) on this VM; hit expert bytes are served from RAM copies instead of positional disk reads."
+  ],
+  "limitations": [
+    "VM is not target hardware; page cache state uncontrolled; short 12-token window; single prompt."
+  ]
+}

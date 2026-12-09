@@ -11,16 +11,17 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - run: python3 scripts/budget.py --json
       - run: python3 -m json.tool benchmarks/run-template.json > /dev/null
-  rust-if-implemented:
+  rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check actual Rust workspace if present
-        run: |
-          if test -f Cargo.toml; then
-            cargo fmt --all -- --check
-            cargo clippy --workspace --all-targets -- -D warnings
-            cargo test --workspace
-          else
-            echo 'Rust workspace not implemented; seed checks are not runtime validation.'
-          fi
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85.1"
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo run -q -p moeflux-cli -- kernel-selftest
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: cargo check --workspace --target x86_64-pc-windows-msvc

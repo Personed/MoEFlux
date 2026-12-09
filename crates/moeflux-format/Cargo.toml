@@ -1,0 +1,16 @@
+[package]
+name = "moeflux-format"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memmap2.workspace = true
+moeflux-core = { path = "../moeflux-core" }
+serde.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

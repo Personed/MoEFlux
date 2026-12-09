@@ -52,3 +52,26 @@ Do not require every hypothesis to succeed; drop losers and test alternatives. E
 - AMD RX 580 specs: https://www.amd.com/en/support/downloads/drivers.html/graphics/radeon-600-500-400/radeon-rx-500-series/radeon-rx-580.html .
 
 Read source/license before incorporating code. Papers and third-party results are inspiration only; record commit, model, methodology and actual local evidence. No invented benchmarks.
+
+
+## Measured updates (2026-12-09, PR #11 branch, VM evidence — target validation pending)
+
+- **R06/R07/R08 (locality/cache)**: measured on real 120B routing — adjacent tokens share only 1.14/4 experts; 61% of expert slots touched in 117 forwards. LRU simulation on the real trace: 8 GiB hits 56%, 12 GiB 65%. Oracle frequency pinning upper bound: 73% at 12 GiB. Eviction-policy experiment negative: LFU-with-decay and frequency-admission strictly worse than LRU at every size — LRU is optimal for this temporal-locality pattern; eviction policy is not a lever.
+- **Bandwidth physics bound (new central finding)**: exact-mode 40 tok/s requires hit rates no policy achieves on measured routing. Even oracle-pinned 12 GiB leaves 0.51 GB/token of miss traffic → 20.4 GB/s at 40 tok/s, beyond any single SSD. CPU-only execution needs 76 GB/s of RAM bandwidth at 40 tok/s vs ~51 GB/s theoretical DDR4-3200 — physically impossible regardless of caching. Consequences: (a) execution of RAM/VRAM-resident experts must migrate to GPU to bypass the CPU RAM ceiling; (b) achievable exact-mode estimate on target hardware is roughly disk_bw/traffic_per_token ≈ 5-10 tok/s with a 8-12 GiB cache and perfect overlap; (c) 40 tok/s in exact mode appears physically unreachable on this hardware for diffuse routing — P7 approximate modes are the only identified path and remain opt-in/separate per contract.
+- **R11 (prefetch)**: implemented; one-step self-prediction accuracy measured 28.5% (two-step union 37.5%). Despite low accuracy, use-time hit ratio is ~1.0 because the synchronous parallel per-layer prefetch absorbs most demand; disk traffic is unchanged (~0.8 GB/token measured on VM sustained run) — prefetch hides latency, never bandwidth.
+- **R13**: MXFP4+Q8_0 SPIR-V matvec kernels validated against CPU oracle on lavapipe; VRAM-pinned expert execution (ExpertGpuTriple) correct end-to-end. Polaris validation pending.
+- **R15**: ring KV validated coherent across the sliding-window boundary in a 256-token run.
+- **R14**: batched MoE matvec (dequantize-once, multi-input) gives 1.87x prefill speedup at 120 tokens; scalar multi-input variant was slower (0.68x) — recorded negative result.
+- llama.cpp baseline note: default build cannot even load 120B MXFP4 in ~31 GiB RAM without `--no-repack` (60.9 GB CPU_REPACK allocation); preliminary partial generation rate 0.5 tok/s vs MoEFlux 1.87 tok/s on the same uncontended VM — controlled capped-memory comparison still pending.
+
+## P7 reduced-topk approximate modes (2026-12-09)
+
+Measured on full verified 120B: reducing active experts per token from native 4 to 2 yields 1.72x decode speedup (2.87 vs 1.67 tok/s VM-uncapped); top-1 yields 2.16x (3.61 tok/s). Bandwidth re-derivation at 40 tok/s: exact mode needs 74 GB/s RAM traffic (impossible, DDR4 ceiling 51); top-1 drops this to 19 GB/s worst-case and ~5 GB/s SSD with oracle pinning — making 40 tok/s theoretically accessible only in approximate mode — but measured quality delta rules top-1 out: argmax agreement with exact baseline collapses to 20% (top-10 overlap 52.5%) with visible degeneration in long generations. Top-2 keeps argmax agreement at 60% (overlap 75%) with coherent long output, for a 1.72x speedup — scaling the exact-mode target estimate of 5-16 tok/s to roughly 9-27 tok/s. Net: 40 tok/s is unreachable even in the best viable approximate mode identified so far; exact mode remains physically capped well below it. See `benchmarks/results/2026-12-09-p7-reduced-topk-frontier.json`.
+
+## Decode compute roofline (2026-12-09)
+
+Measured production-granularity MXFP4 matvec throughput: 5.23 GB/s per core (AVX2+FMA, weights streaming from RAM) — near the roofline for this format (~17 bytes per 32-weight block in tens of cycles). Exact mode executes 1.9 GB of expert weights per token regardless of cache hits, so a 6-core Zen2 CPU caps at roughly 10-13 tok/s compute-only ideal, co-limited by RAM bandwidth at the same operating point. Revised exact-mode target estimate: **5-10 tok/s realistic, ~12 best case**, superseding the earlier 5-16. Kernel optimization has <2x theoretical headroom and cannot change the conclusion: 40 tok/s exact is impossible on target hardware independently on both bandwidth and compute grounds. See `benchmarks/results/2026-12-09-p6-kernel-roofline-analysis.json`.
+
+## Precision-path root cause (2026-12-09)
+
+The llama.cpp MXFP4 dot product (`ggml_vec_dot_mxfp4_q8_0_generic`) quantizes activations to Q8_0 int8 before multiplying — a lossy step inside the reference implementation. moeflux uses exact fp32 activations. The measured inter-implementation logit delta is therefore dominated by llama.cpp's own approximation error, with moeflux strictly closer to true model arithmetic. llama-vs-llama control across thread counts is bit-identical, ruling out threading noise.

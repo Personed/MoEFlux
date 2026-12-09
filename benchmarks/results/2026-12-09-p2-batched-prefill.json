@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p2-batched-prefill-expert-amortization",
+  "timestamp_utc": "2026-12-09T06:21:54Z",
+  "commit": "uncommitted-batched-prefill",
+  "hypothesis": "Grouping prefill positions per expert and dequantizing each packed row once for all its positions reduces prefill cost while preserving exact routing/weights.",
+  "result_type": "real_inference_cpu_vm",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "method": "20B, 120-token prompt, streaming cache 2048 MiB; batched vs --no-batch-prefill sequential control, same process conditions",
+  "results": {
+    "prompt_tokens": 120,
+    "batched_prefill_tps": 7.575804741749461,
+    "sequential_prefill_tps": 4.05110972724,
+    "speedup": 1.8700566639331235,
+    "generated_tokens_match": true,
+    "top3_logits_identical": [
+      [
+        623,
+        18.164782
+      ],
+      [
+        793,
+        13.340506
+      ],
+      [
+        279,
+        12.967484
+      ]
+    ]
+  },
+  "iterations": [
+    {
+      "version": "scalar multi-input kernel",
+      "speedup": 0.68,
+      "verdict": "slower \u2014 scalar MACs lose to AVX2 single-input path; dequant amortization insufficient on RAM-fast VM"
+    },
+    {
+      "version": "AVX2 multi-input kernel (dot32 fma)",
+      "speedup": 1.87,
+      "verdict": "faster; benefit grows with positions-per-expert ratio"
+    }
+  ],
+  "limitations": [
+    "VM RAM bandwidth masks the larger traffic reduction expected on target hardware; attention phase still per-position."
+  ]
+}

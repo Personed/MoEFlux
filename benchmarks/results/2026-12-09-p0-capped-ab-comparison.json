@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "experiment_id": "p0-controlled-capped-ab-llama-vs-moeflux",
+  "timestamp_utc": "2026-12-09T08:08:16Z",
+  "result_type": "controlled_ab_comparison_vm_capped_memory",
+  "target_validation": false,
+  "qualifying_benchmark": false,
+  "conditions": "cgroup v2 memory.max=13.5GB swap=0 (target-like 16GB minus OS), same VM, same checkpoint, sequential uncontended runs, llama-bench -p 16 -n 16 -r 1 --repack 0 -t 8 vs moeflux generate-smoke 16 tokens 7GiB cache",
+  "results": {
+    "llama_cpp": {
+      "prompt_tps": 2.08,
+      "generation_tps": 2.02,
+      "note": "tg16 benefits from pp16 cache warmth inside one process; synthetic bench tokens not natural prompt"
+    },
+    "moeflux": {
+      "prefill_tps": 0.75,
+      "decode_tps": 1.66,
+      "note": "real prompt, O_DIRECT streaming, no warmup benefit"
+    }
+  },
+  "gap_analysis": {
+    "decode": "llama ~22% faster; both bandwidth-bound on ~1.4GB/s VM storage but llama mmap+readahead may pipeline deeper and ggml compute kernels are more mature",
+    "prefill": "llama ~2.8x faster; moeflux attention is still per-position even in batched prefill \u2014 identified as next optimization"
+  },
+  "honest_position": "moeflux is in the same ballpark but currently behind pinned llama.cpp on CPU-only VM; the architectural advantages (VRAM pinning, exact streaming accounting) are target-hardware features not exercisable here",
+  "baseline_limitations": "pinned llama.cpp revision exposes no MoE expert-cache flag; comparison is against vanilla mmap streaming which is the default user experience"
+}
