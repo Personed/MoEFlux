@@ -170,6 +170,61 @@ impl VulkanContext {
         })
     }
 
+    /// Upload to device-local memory when available, staging through a host-visible
+    /// buffer. Falls back to host-visible memory on software/integrated devices.
+    /// Persistent weights use this path so VRAM residency is real on Polaris.
+    pub fn upload_buffer_device_local(&self, bytes: &[u8]) -> Result<GpuBuffer> {
+        let size = bytes.len().max(4) as vk::DeviceSize;
+        let buffer_info = vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let buffer = unsafe { self.device.create_buffer(&buffer_info, None) }
+            .map_err(|error| MoefluxError::Backend(format!("buffer creation failed: {error:?}")))?;
+        let requirements = unsafe { self.device.get_buffer_memory_requirements(buffer) };
+        let device_local_type = self.find_memory_type(
+            requirements.memory_type_bits,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        );
+        let Ok(memory_type) = device_local_type else {
+            unsafe { self.device.destroy_buffer(buffer, None) };
+            return self.upload_buffer(bytes, vk::BufferUsageFlags::empty());
+        };
+        // If the device-local type is also host-visible (integrated/software), upload directly.
+        let flags = self.memory_properties.memory_types[memory_type as usize].property_flags;
+        if flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
+            unsafe { self.device.destroy_buffer(buffer, None) };
+            return self.upload_buffer(bytes, vk::BufferUsageFlags::empty());
+        }
+        let alloc_info = vk::MemoryAllocateInfo::default()
+            .allocation_size(requirements.size)
+            .memory_type_index(memory_type);
+        let memory = unsafe { self.device.allocate_memory(&alloc_info, None) }.map_err(|error| {
+            unsafe { self.device.destroy_buffer(buffer, None) };
+            MoefluxError::Backend(format!("device-local allocation failed: {error:?}"))
+        })?;
+        unsafe { self.device.bind_buffer_memory(buffer, memory, 0) }.map_err(|error| {
+            unsafe {
+                self.device.destroy_buffer(buffer, None);
+                self.device.free_memory(memory, None);
+            }
+            MoefluxError::Backend(format!("memory bind failed: {error:?}"))
+        })?;
+        let staging = self.upload_buffer(bytes, vk::BufferUsageFlags::TRANSFER_SRC)?;
+        let copy_result = self.run_compute(|command_buffer| unsafe {
+            let region = vk::BufferCopy::default().src_offset(0).dst_offset(0).size(size);
+            self.device
+                .cmd_copy_buffer(command_buffer, staging.buffer, buffer, &[region]);
+        });
+        self.free_buffer(staging);
+        copy_result?;
+        Ok(GpuBuffer {
+            buffer,
+            memory,
+            size: requirements.size,
+        })
+    }
+
     pub fn create_buffer(&self, size: u64) -> Result<GpuBuffer> {
         let zeros = vec![0_u8; size.max(4) as usize];
         self.upload_buffer(&zeros, vk::BufferUsageFlags::empty())
@@ -495,7 +550,7 @@ impl PersistentMatvec {
                 packed_weights.len()
             )));
         }
-        let weights_gpu = ctx.upload_buffer(packed_weights, vk::BufferUsageFlags::empty())?;
+        let weights_gpu = ctx.upload_buffer_device_local(packed_weights)?;
         let layouts = [inner.descriptor_layout];
         let alloc_info = vk::DescriptorSetAllocateInfo::default()
             .descriptor_pool(inner.descriptor_pool)
